@@ -1326,32 +1326,38 @@ class HighLow(OwnerView):
 
 
 class Mines(OwnerView):
-    """PAC Mines: embed tối màu và lưới 3x3 theo mẫu giao diện."""
+    """PAC Mines: giao diện 3x3 theo mẫu, nút PAC OUT."""
     def __init__(self, cog, uid, bet, bombs):
         super().__init__(uid, timeout=120)
-        self.cog, self.bet, self.mult = cog, bet, 1.0
+        # Ban đầu chưa có tiền có thể rút; hệ số đầu tiên được tính khi chọn ô an toàn.
+        self.cog, self.bet, self.mult = cog, bet, 0.0
         self.bombs = set(random.sample(range(9), bombs))
         self.opened = set()
         self.cells = []
         for n in range(9):
-            b = discord.ui.Button(emoji="💎", style=discord.ButtonStyle.secondary,
+            b = discord.ui.Button(label="?", style=discord.ButtonStyle.secondary,
                                   row=n // 3)
             b.callback = self.picker(n, b)
             self.cells.append(b)
             self.add_item(b)
-        out = discord.ui.Button(label="Cash Out", emoji="💵",
+        out = discord.ui.Button(label="PAC OUT", emoji="💵",
                                 style=discord.ButtonStyle.success, row=3)
         out.callback = self.out
         self.add_item(out)
         self.out_button = out
 
+    def _first_multiplier(self):
+        # Mức khởi điểm theo mẫu: 3 mìn -> 1.40x (50 cược -> 70).
+        raw = 0.95 * 9 / (9 - len(self.bombs))
+        return int(raw * 10) / 10
+
     def embed(self, state="playing", result=""):
         if state == "playing":
             color = discord.Color.from_rgb(75, 75, 85)
-            heading = f"💎 <@{self.owner_id}> is playing!"
+            heading = f"💣 <@{self.owner_id}> started a mines game."
         elif state == "won":
             color = discord.Color.from_rgb(0, 255, 35)
-            heading = f"💎 <@{self.owner_id}> cashed out!"
+            heading = f"💎 <@{self.owner_id}> used PAC OUT!"
         else:
             color = discord.Color.from_rgb(255, 25, 35)
             heading = f"💥 <@{self.owner_id}> touched a mine!"
@@ -1362,26 +1368,29 @@ class Mines(OwnerView):
         if state == "playing":
             left = 9 - len(self.opened)
             safe_left = 9 - mines - len(self.opened)
-            next_value = int(payout * left / safe_left) if safe_left > 0 else payout
-            next_mult = self.mult * left / safe_left if safe_left > 0 else self.mult
+            if not self.opened:
+                next_mult = self._first_multiplier()
+            else:
+                next_mult = self.mult * left / safe_left if safe_left > 0 else self.mult
+            next_value = int(self.bet * next_mult)
             e.description = (
                 f"{heading}\n\n"
                 f"**Bet:** `{self.bet:,}`　 **Mines:** `{mines}`\n"
-                f"**Winnings:** `{payout:,}` (`{self.mult:.2f}x`)\n"
+                f"**PAC OUT:** `{payout:,}` (`{self.mult:.2f}x`)\n"
                 f"**Next:** `{next_value:,}` (`{next_mult:.2f}x`)"
             )
         elif state == "won":
             e.description = (
                 f"{heading}\n\n"
                 f"**Bet:** `{self.bet:,}`　 **Mines:** `{mines}`\n"
-                f"**Winnings:** `{payout:,}` (`{self.mult:.2f}x`)\n"
+                f"**PAC OUT:** `{payout:,}` (`{self.mult:.2f}x`)\n"
                 f"~~**Next:** `{payout:,}` (`{self.mult:.2f}x`)~~"
             )
         else:
             e.description = (
                 f"{heading}\n\n"
                 f"**Bet:** `{self.bet:,}`　 **Mines:** `{mines}`\n"
-                f"~~**Cash Out:** `{payout:,}` (`{self.mult:.2f}x`)~~\n"
+                f"~~**PAC OUT:** `{payout:,}` (`{self.mult:.2f}x`)~~\n"
                 f"~~**Next:** `{payout:,}` (`{self.mult:.2f}x`)~~"
             )
         if result:
@@ -1389,15 +1398,15 @@ class Mines(OwnerView):
         return e
 
     def reveal_board(self, hit=None):
-        """Lật biểu tượng toàn bàn; chỉ ô đã chọn mới đổi màu."""
+        """Lật toàn bộ bàn; ô được chọn mới đổi màu nổi bật."""
         for n, button in enumerate(self.cells):
             button.disabled = True
             if n in self.bombs:
-                button.emoji = "💥" if n == hit else "💣"
+                button.label = "💥" if n == hit else "💣"
                 button.style = (discord.ButtonStyle.danger
                                if n == hit else discord.ButtonStyle.secondary)
             else:
-                button.emoji = "💎"
+                button.label = "💎"
                 button.style = (discord.ButtonStyle.success
                                if n in self.opened else discord.ButtonStyle.secondary)
         self.out_button.disabled = True
@@ -1413,7 +1422,7 @@ class Mines(OwnerView):
         pay = int(self.bet * self.mult)
         add(self.owner_id, pay)
         self.reveal_board()
-        return self.embed("won", f"💎 Cashed out: **{pay:,} {CUR}**")
+        return self.embed("won", f"💎 PAC OUT: **{pay:,} {CUR}**")
 
     def picker(self, n, button):
         async def pick(i):
@@ -1425,10 +1434,13 @@ class Mines(OwnerView):
                 return await i.response.edit_message(
                     embed=self.embed("lost", f"💥 Lost **{self.bet:,} {CUR}**."),
                     view=self)
-            left = 9 - len(self.opened)
-            self.mult *= left / (left - len(self.bombs)) * (1 if self.opened else 0.95)
+            if not self.opened:
+                self.mult = self._first_multiplier()
+            else:
+                left = 9 - len(self.opened)
+                self.mult *= left / (left - len(self.bombs))
             self.opened.add(n)
-            button.emoji = "💎"
+            button.label = "💎"
             button.disabled = True
             button.style = discord.ButtonStyle.success
             if len(self.opened) == 9 - len(self.bombs):

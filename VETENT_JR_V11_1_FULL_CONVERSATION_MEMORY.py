@@ -1274,19 +1274,47 @@ class Blackjack(OwnerView):
 
 
 class HighLow(OwnerView):
-    """Đoán lá sau cao/thấp hơn. 'pac out' hoặc nút Chốt để lấy tiền."""
+    """PAC High-Low: giao diện lá bài có khung, chọn cao/thấp hoặc chốt."""
+    SUITS = ("♠", "♥", "♦", "♣")
+
     def __init__(self, cog, uid, bet):
         super().__init__(uid)
         self.cog, self.bet, self.pot = cog, bet, bet
         self.card = random.randint(2, 14)
+        self.suit = random.choice(self.SUITS)
+        self.last_result = "Chọn lá tiếp theo sẽ **cao hơn** hay **thấp hơn**?"
 
     @staticmethod
     def name(n):
         return {11: "J", 12: "Q", 13: "K", 14: "A"}.get(n, str(n))
 
-    def text(self, extra=""):
-        return (f"🔼🔽 Lá hiện tại: **{self.name(self.card)}**\nTiền đang giữ: "
-                f"**{self.pot:,} {CUR}** (gõ `pac out` để chốt)\n{extra}")
+    def card_panel(self):
+        rank = self.name(self.card)
+        suit = self.suit
+        # Khung ASCII giúp lá bài hiển thị ổn định trên mọi thiết bị Discord.
+        return (f"```text\n┌───────────┐\n"
+                f"│ {rank:<2}        │\n"
+                f"│           │\n"
+                f"│     {suit}     │\n"
+                f"│           │\n"
+                f"│        {rank:>2} │\n"
+                f"└───────────┘\n``` ")
+
+    def embed(self, result=None):
+        color = discord.Color.from_rgb(190, 45, 65) if self.suit in ("♥", "♦") else discord.Color.from_rgb(42, 48, 62)
+        e = discord.Embed(
+            title="🃏  PAC HIGH • LOW",
+            description=("╭━━━━━━━━━━━━━━━━━━━━╮\n"
+                         "　**DỰ ĐOÁN LÁ BÀI TIẾP THEO**\n"
+                         "╰━━━━━━━━━━━━━━━━━━━━╯\n\n"
+                         f"{self.card_panel()}"),
+            color=color
+        )
+        e.add_field(name="💰 Tiền cược", value=f"**{self.bet:,} {CUR}**", inline=True)
+        e.add_field(name="🏦 Tiền đang giữ", value=f"**{self.pot:,} {CUR}**", inline=True)
+        e.add_field(name="📈 Lượt tiếp theo", value=result or self.last_result, inline=False)
+        e.set_footer(text="VETENT JR  •  PAC CARD TABLE  •  Chọn Cao hơn / Thấp hơn hoặc Chốt")
+        return e
 
     def cash_out(self):
         self.done = True
@@ -1294,47 +1322,58 @@ class HighLow(OwnerView):
         self.cog.playing.discard(self.owner_id)
         self.cog.hl.pop(self.owner_id, None)
         add(self.owner_id, self.pot)
-        return f"💰 Đã chốt **{self.pot:,} {CUR}**."
+        e = self.embed(f"✅ Đã chốt thành công: **{self.pot:,} {CUR}**.")
+        e.title = "💰  PAC HIGH • LOW — ĐÃ CHỐT"
+        e.color = discord.Color.green()
+        return e
 
     async def guess(self, i, higher):
         new = random.randint(2, 14)
+        new_suit = random.choice(self.SUITS)
         if new == self.card:
-            msg = "Bằng nhau, giữ nguyên tiền."
+            msg = "⚖️ Bằng giá trị — tiền giữ nguyên."
         elif (new > self.card) == higher:
-            # trả thưởng theo xác suất, nhà cái giữ 5%
             wins = 14 - self.card if higher else self.card - 2
             losses = 12 - wins
             self.pot = int(self.pot * (1 + 0.95 * losses / wins))
-            msg = "✅ Đúng!"
+            msg = "✅ Dự đoán chính xác! Tiền thưởng đã tăng."
         else:
             self.done = True
             self.stop()
             self.cog.playing.discard(self.owner_id)
             self.cog.hl.pop(self.owner_id, None)
-            return await i.response.edit_message(
-                content=f"❌ Lá mới là **{self.name(new)}**. Mất {self.bet:,} {CUR}.", view=None)
-        self.card = new
+            self.card, self.suit = new, new_suit
+            e = self.embed(f"💥 Sai dự đoán! Lá bài vừa lật là **{self.name(new)} {new_suit}**. Bạn mất **{self.bet:,} {CUR}**.")
+            e.title = "🃏  PAC HIGH • LOW — KẾT THÚC"
+            e.color = discord.Color.red()
+            for child in self.children:
+                child.disabled = True
+            return await i.response.edit_message(embed=e, view=self)
+        self.card, self.suit = new, new_suit
+        self.last_result = msg
         if self.pot >= MAX_BET * 10:
-            return await i.response.edit_message(content=self.cash_out(), view=None)
-        await i.response.edit_message(content=self.text(msg), view=self)
+            e = self.cash_out()
+            return await i.response.edit_message(embed=e, view=None)
+        await i.response.edit_message(embed=self.embed(), view=self)
 
-    @discord.ui.button(label="Cao hơn", emoji="🔼")
+    @discord.ui.button(label="Cao hơn", emoji="🔼", style=discord.ButtonStyle.primary)
     async def higher(self, i, _):
         await self.guess(i, True)
 
-    @discord.ui.button(label="Thấp hơn", emoji="🔽")
+    @discord.ui.button(label="Thấp hơn", emoji="🔽", style=discord.ButtonStyle.secondary)
     async def lower(self, i, _):
         await self.guess(i, False)
 
-    @discord.ui.button(label="Chốt", style=discord.ButtonStyle.success)
+    @discord.ui.button(label="Chốt", emoji="💰", style=discord.ButtonStyle.success)
     async def out(self, i, _):
-        await i.response.edit_message(content=self.cash_out(), view=None)
+        e = self.cash_out()
+        await i.response.edit_message(embed=e, view=None)
 
     async def on_timeout(self):
         if not self.done:
-            content = self.cash_out()
+            e = self.cash_out()
             if self.message:
-                await self.message.edit(content=content, view=None)
+                await self.message.edit(embed=e, view=None)
 
 
 class Mines(OwnerView):
@@ -1803,7 +1842,7 @@ class Pac(commands.Cog):
             return
         self.playing.add(m.author.id)
         view = self.hl[m.author.id] = HighLow(self, m.author.id, bet)
-        view.message = await self.say(m, view.text(), view=view)
+        view.message = await m.channel.send(embed=view.embed(), view=view, allowed_mentions=NO_PING)
 
     async def c_out(self, m, args):
         view = self.hl.get(m.author.id)
@@ -1812,7 +1851,7 @@ class Pac(commands.Cog):
         result = view.cash_out()
         if view.message:
             if isinstance(result, discord.Embed):
-                await view.message.edit(embed=result, view=view)
+                await view.message.edit(embed=result, view=None if isinstance(view, HighLow) else view)
             else:
                 await view.message.edit(content=result, view=None)
         if isinstance(result, str):

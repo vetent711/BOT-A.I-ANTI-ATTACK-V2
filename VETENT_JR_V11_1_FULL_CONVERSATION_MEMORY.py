@@ -1387,7 +1387,7 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
     def __init__(self, cog, uid, bet, bombs):
         if not hasattr(discord.ui, "LayoutView"):
             raise RuntimeError("PAC Mine cần discord.py >= 2.6.0 để dùng Components V2.")
-        super().__init__(timeout=120)
+        super().__init__(timeout=None)
         self.owner_id = uid
         self.message = None
         self.done = False
@@ -1462,6 +1462,15 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
         count = len(self.opened)
         next_mult = self.multiplier_for(count + 1)
         payout = int(self.bet * self.mult)
+
+        # Màu thanh dọc bên trái giống OWO Mine:
+        # xanh dương khi đang chơi, đỏ khi thua, xanh lá khi thắng.
+        if self.state == "lost":
+            self.container.accent_colour = discord.Colour.red()
+        elif self.state == "won":
+            self.container.accent_colour = discord.Colour.green()
+        else:
+            self.container.accent_colour = discord.Colour.blue()
 
         if self.state == "playing":
             self.header.content = f"🔵 **<@{self.owner_id}> started a mines game.**"

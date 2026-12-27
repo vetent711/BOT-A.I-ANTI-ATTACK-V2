@@ -16,4 +16,3 @@ imageio-ffmpeg>=0.5,<1
 
 # Encrypted Google Drive snapshots (Apps Script bridge uses Python stdlib HTTP)
 cryptography>=43.0.0
-GEMINI_API_KEYS=API_KEY_1,API_KEY_2,API_KEY_3

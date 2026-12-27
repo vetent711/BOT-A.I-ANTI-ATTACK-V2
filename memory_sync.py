@@ -18,7 +18,7 @@ LATEST_NAME = "VETENT_JR_FULL_MEMORY_LATEST.vjm.enc"
 DAILY_PREFIX = "VETENT_JR_FULL_MEMORY_DAILY_"
 MONTHLY_PREFIX = "VETENT_JR_FULL_MEMORY_MONTHLY_"
 FORMAT = "vetent-jr-full-conversation-memory"
-VERSION = 2
+VERSION = 3
 MAX_RESPONSE_BYTES = 45 * 1024 * 1024
 
 
@@ -38,7 +38,15 @@ def generate_encryption_key():
     return Fernet.generate_key().decode("ascii")
 
 
-def _make_snapshot(db, secret_re=None):
+def _rows_as_dicts(conn, table):
+    # Table names are hard-coded by the caller, never user supplied.
+    columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+    if not columns:
+        return []
+    return [dict(zip(columns, row)) for row in conn.execute(f"SELECT {','.join(columns)} FROM {table}").fetchall()]
+
+
+def _make_snapshot(db, secret_re=None, pac_db=None):
     # Snapshot runs on the event loop so writes through the shared connection are serialized.
     memories = [dict(guild_id=int(g), user_id=int(u), kind=str(k), content=str(c), created_at=float(t))
                 for g, u, k, c, t in db.execute(
@@ -46,10 +54,22 @@ def _make_snapshot(db, secret_re=None):
     history = [dict(guild_id=int(g), user_id=int(u), role=str(r), content=str(c), created_at=float(t))
                for g, u, r, c, t in db.execute(
                    "SELECT guild_id,user_id,role,content,created_at FROM ai_chat_history ORDER BY id").fetchall()]
+    # Back up application state, not every Discord message. This includes AI memory,
+    # AI conversations, security/lockdown records, feedback and PAC economy data.
+    extra_state = {
+        "blacklist": _rows_as_dicts(db, "blacklist"),
+        "lockdown_backup": _rows_as_dicts(db, "lockdown_backup"),
+        "ai_feedback": _rows_as_dicts(db, "ai_feedback"),
+    }
+    if pac_db is not None:
+        for table in ("users", "items", "guild_xp", "level_off"):
+            extra_state[table] = _rows_as_dicts(pac_db, table)
     return {"format": FORMAT, "version": VERSION,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "memory_count": len(memories), "history_count": len(history),
-            "ai_memory": memories, "ai_chat_history": history}
+            "extra_record_count": sum(len(v) for v in extra_state.values()),
+            "ai_memory": memories, "ai_chat_history": history,
+            "extra_state": extra_state}
 
 
 def _encode_snapshot(snapshot):
@@ -63,8 +83,9 @@ def _decode_snapshot(payload):
         snapshot = json.loads(raw.decode("utf-8"))
     except Exception as exc:
         raise ValueError("Không thể giải mã backup: sai khóa hoặc tệp bị hỏng.") from exc
-    if snapshot.get("format") != FORMAT or snapshot.get("version") != VERSION:
+    if snapshot.get("format") != FORMAT or snapshot.get("version") not in (2, VERSION):
         raise ValueError("Phiên bản/định dạng backup không được hỗ trợ.")
+    snapshot.setdefault("extra_state", {})
     if not isinstance(snapshot.get("ai_memory"), list) or not isinstance(snapshot.get("ai_chat_history"), list):
         raise ValueError("Cấu trúc dữ liệu backup không hợp lệ.")
     return snapshot
@@ -126,15 +147,16 @@ def _download_latest_snapshot():
     return snapshot, result.get("modifiedTime", "unknown")
 
 
-async def _backup_loop(bot, db, logger):
+async def _backup_loop(bot, db, logger, pac_db=None):
     await bot.wait_until_ready()
     # First backup immediately; subsequent attempts follow the configured interval.
     while not bot.is_closed():
         try:
-            snapshot = _make_snapshot(db)
+            snapshot = _make_snapshot(db, pac_db=pac_db)
             result, size = await asyncio.to_thread(_upload_snapshot, snapshot)
-            logger.info("V11.1 encrypted Drive backup OK | memory=%d history=%d bytes=%d files=%s",
-                        snapshot["memory_count"], snapshot["history_count"], size, result)
+            logger.info("V11.2 encrypted Drive backup OK | memory=%d history=%d extra_records=%d bytes=%d files=%s",
+                        snapshot["memory_count"], snapshot["history_count"],
+                        snapshot.get("extra_record_count", 0), size, result)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -142,7 +164,7 @@ async def _backup_loop(bot, db, logger):
         await asyncio.sleep(BACKUP_INTERVAL_SECONDS)
 
 
-def start_memory_sync(bot, db, secret_re=None, logger=None):
+def start_memory_sync(bot, db, secret_re=None, logger=None, pac_db=None):
     missing = [name for name in ("DRIVE_BACKUP_WEBAPP_URL", "DRIVE_BACKUP_WEBAPP_TOKEN",
                                   "DRIVE_BACKUP_ENCRYPTION_KEY") if not os.getenv(name, "").strip()]
     if missing:
@@ -159,8 +181,8 @@ def start_memory_sync(bot, db, secret_re=None, logger=None):
     existing = getattr(bot, "_vetent_drive_backup_task", None)
     if existing and not existing.done():
         return existing
-    task = asyncio.create_task(_backup_loop(bot, db, logger))
+    task = asyncio.create_task(_backup_loop(bot, db, logger, pac_db=pac_db))
     bot._vetent_drive_backup_task = task
     if logger:
-        logger.info("V11.1 encrypted Google Drive backup scheduled every %d seconds.", BACKUP_INTERVAL_SECONDS)
+        logger.info("V11.2 encrypted Google Drive backup scheduled every %d seconds.", BACKUP_INTERVAL_SECONDS)
     return task

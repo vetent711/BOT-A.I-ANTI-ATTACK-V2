@@ -82,7 +82,6 @@ def _load_gemini_api_keys():
 GEMINI_API_KEYS = _load_gemini_api_keys()
 GEMINI_API_KEY = GEMINI_API_KEYS[0] if GEMINI_API_KEYS else ""
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
-AI_GOOGLE_SEARCH_ENABLED = os.getenv("AI_GOOGLE_SEARCH_ENABLED", "true").strip().lower() == "true"
 GEMINI_TTS_MODEL = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts").strip()
 GEMINI_TTS_VOICE = os.getenv("GEMINI_TTS_VOICE", "Kore").strip()
 AI_SELF_CHECK = os.getenv("AI_SELF_CHECK", "true").strip().lower() == "true"
@@ -2128,8 +2127,8 @@ class VetentAI(commands.Cog):
         self.feedback_ready = {}
         self.slots = asyncio.Semaphore(3)  # tối đa 3 yêu cầu AI cùng lúc
         log.info(
-            "AI loaded | gemini_keys=%s model=%s search=%s",
-            len(GEMINI_API_KEYS), GEMINI_MODEL, AI_GOOGLE_SEARCH_ENABLED,
+            "AI loaded | gemini_keys=%s model=%s",
+            len(GEMINI_API_KEYS), GEMINI_MODEL,
         )
 
     async def cog_load(self):
@@ -2204,39 +2203,18 @@ class VetentAI(commands.Cog):
         candidate = candidates[0]
         parts = candidate.get("content", {}).get("parts", [])
         text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
-        sources = []
-        for chunk in candidate.get("groundingMetadata", {}).get("groundingChunks", []):
-            web = chunk.get("web") or {}
-            if web.get("uri") and web["uri"] not in [u for _, u in sources]:
-                sources.append((web.get("title") or "nguồn", web["uri"]))
-        return text, sources[:3]
+        return text, []
 
-    async def generate(self, instructions, contents, *, search=False, thinking="medium"):
+    async def generate(self, instructions, contents, *, thinking="medium"):
+        """Gọi Gemini GenerateContent; không tích hợp Google Search Tool."""
         payload = {
             "systemInstruction": {"parts": [{"text": instructions}]},
             "contents": contents,
             "generationConfig": {"maxOutputTokens": 8192},
         }
-        # GenerateContent + Google Search grounding. Avoid sending a thinkingConfig
-        # value that can be rejected by models/projects with different enum support.
-        # Crucially, never silently remove google_search after a 400/403: that would
-        # make the bot appear to search while returning an ungrounded answer.
-        use_search = bool(search and AI_GOOGLE_SEARCH_ENABLED)
-        if use_search:
-            payload["tools"] = [{"google_search": {}}]
-        try:
-            data = await self._post_gemini(payload)
-        except GeminiError as exc:
-            if use_search and exc.status in (400, 403):
-                log.error(
-                    "Gemini rejected Google Search grounding; refusing ungrounded fallback. "
-                    "Check model/API access and grounding support. Detail: %s", exc
-                )
-            raise
-        text, sources = self._parse(data)
-        if use_search and not sources:
-            log.info("Google Search grounding was requested; Gemini returned no source chunks for this response.")
-        return text, sources
+        data = await self._post_gemini(payload)
+        text, _ = self._parse(data)
+        return text, []
 
     async def self_check(self, question, draft):
         """Lượt thứ hai: tự soát lỗi cho câu hỏi khó. Lỗi thì giữ bản nháp."""
@@ -2339,7 +2317,7 @@ class VetentAI(commands.Cog):
         instructions = self.build_instructions(message, prompt) + (
             "\nCâu này được nói trong phòng voice: trả lời tối đa 3 câu ngắn, không markdown.")
         async with self.slots:
-            answer, _ = await self.generate(instructions, contents, search=True, thinking="low")
+            answer, _ = await self.generate(instructions, contents, thinking="low")
         if answer:
             history.append(("user", prompt))
             history.append(("model", answer[:3500]))
@@ -2448,7 +2426,7 @@ class VetentAI(commands.Cog):
                 hard = bool(HARD_RE.search(prompt))
                 answer, sources = await self.generate(
                     self.build_instructions(message, prompt), contents,
-                    search=True, thinking="high" if hard else "medium")
+                    thinking="high" if hard else "medium")
                 if answer and hard and AI_SELF_CHECK and not images and not sources:
                     answer = await self.self_check(user_text, answer)
         except (GeminiError, aiohttp.ClientError, asyncio.TimeoutError) as exc:

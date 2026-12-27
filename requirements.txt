@@ -1,0 +1,18 @@
+# VETENT JR V11.1 — Python 3.11 or 3.12 recommended
+
+# Discord core + voice send/receive
+discord.py[voice]>=2.5,<3
+discord-ext-voice-recv==0.5.2a179
+davey==0.1.7
+
+# HTTP, web health endpoint, environment configuration
+aiohttp>=3.9,<4
+Flask>=3.0,<4
+python-dotenv>=1.0,<2
+
+# Image handling and bundled FFmpeg binary
+Pillow>=10.0,<13
+imageio-ffmpeg>=0.5,<1
+
+# Encrypted Google Drive snapshots (Apps Script bridge uses Python stdlib HTTP)
+cryptography>=43.0.0

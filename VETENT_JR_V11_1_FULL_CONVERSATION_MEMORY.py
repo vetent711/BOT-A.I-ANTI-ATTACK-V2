@@ -85,7 +85,7 @@ app = Flask(__name__)
 
 @app.route("/")
 def home():
-    return "VETENT JR V11 - Full Conversation Memory is running."
+    return "VETENT JR V11.2 - AI + PAC encrypted Drive backup is running."
 
 def run_web():
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", "8080")))
@@ -2175,22 +2175,26 @@ class VetentAI(commands.Cog):
             "contents": contents,
             "generationConfig": {"maxOutputTokens": 8192},
         }
-        if thinking:
-            payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": thinking}
-        if search and AI_GOOGLE_SEARCH_ENABLED:
+        # GenerateContent + Google Search grounding. Avoid sending a thinkingConfig
+        # value that can be rejected by models/projects with different enum support.
+        # Crucially, never silently remove google_search after a 400/403: that would
+        # make the bot appear to search while returning an ungrounded answer.
+        use_search = bool(search and AI_GOOGLE_SEARCH_ENABLED)
+        if use_search:
             payload["tools"] = [{"google_search": {}}]
         try:
             data = await self._post_gemini(payload)
         except GeminiError as exc:
-            # Model/project không nhận grounding hoặc thinking level: thử lại bản tối giản.
-            optional = "tools" in payload or thinking
-            if exc.status not in (400, 403, 429) or not optional:
-                raise
-            log.warning("Retrying without grounding/thinking config: %s", exc)
-            payload.pop("tools", None)
-            payload["generationConfig"].pop("thinkingConfig", None)
-            data = await self._post_gemini(payload)
-        return self._parse(data)
+            if use_search and exc.status in (400, 403):
+                log.error(
+                    "Gemini rejected Google Search grounding; refusing ungrounded fallback. "
+                    "Check model/API access and grounding support. Detail: %s", exc
+                )
+            raise
+        text, sources = self._parse(data)
+        if use_search and not sources:
+            log.info("Google Search grounding was requested; Gemini returned no source chunks for this response.")
+        return text, sources
 
     async def self_check(self, question, draft):
         """Lượt thứ hai: tự soát lỗi cho câu hỏi khó. Lỗi thì giữ bản nháp."""
@@ -2632,12 +2636,31 @@ class VetentAI(commands.Cog):
                      int(item["user_id"]), item["role"], content,
                      float(item.get("created_at", time.time()))))
                 added_history += max(0, cur.rowcount)
+            # Restore auxiliary bot state and PAC economy with idempotent upserts.
+            restored_extra = 0
+            for table, target_conn in (("blacklist", db), ("lockdown_backup", db),
+                                       ("ai_feedback", db), ("users", pac_king),
+                                       ("items", pac_king), ("guild_xp", pac_king),
+                                       ("level_off", pac_king)):
+                rows = (snapshot.get("extra_state") or {}).get(table, [])
+                if not rows:
+                    continue
+                for item in rows:
+                    if not isinstance(item, dict) or not item:
+                        continue
+                    cols = list(item.keys())
+                    sql = (f"INSERT OR IGNORE INTO {table} "
+                           f"({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})")
+                    target_conn.execute(sql, [item[c] for c in cols])
+                    restored_extra += 1
             db.commit()
+            pac_king.commit()
             self.histories.clear()
             await ctx.reply(
                 f"✅ Khôi phục/ghép backup thành công (Drive cập nhật: {modified}).\n"
-                f"Ghi nhớ mới: **{added_memory}** | Mẩu hội thoại mới: **{added_history}**.\n"
-                "Dữ liệu hiện có không bị ghi đè.", mention_author=False)
+                f"Ghi nhớ mới: **{added_memory}** | Mẩu hội thoại mới: **{added_history}** | "
+                f"Bản ghi hệ thống/PAC ghép thêm: **{restored_extra}**.\n"
+                "Dữ liệu hiện có được giữ; bản ghi cùng khóa sẽ được cập nhật từ backup.", mention_author=False)
         except Exception as exc:
             db.rollback()
             log.exception("Cloud restore failed")
@@ -3433,7 +3456,7 @@ async def setup_hook():
     await bot.add_cog(VetentEar(bot, on_speech))
 
     # V11: mã hóa + backup có phiên bản cho toàn bộ AI memory và conversation history.
-    start_memory_sync(bot, db, SECRET_RE, log)
+    start_memory_sync(bot, db, SECRET_RE, log, pac_db=pac_king)
 
 # ---------- STARTUP ----------
 @bot.event
@@ -3447,7 +3470,7 @@ async def on_ready():
         except discord.HTTPException:
             log.exception("Slash command sync failed")
 
-    log.info("VETENT JR V11 online as %s (%s)", bot.user, bot.user.id)
+    log.info("VETENT JR V11.2 online as %s (%s)", bot.user, bot.user.id)
     log.info("Connected to %d servers", len(bot.guilds))
     await bot.change_presence(
         activity=discord.Game(name="VETENT JR | AI + Autonomous Security")

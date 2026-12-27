@@ -1,7 +1,7 @@
 # VETENT JR V11.1 — Python 3.11 or 3.12 recommended
 
 # Discord core + voice send/receive
-discord.py[voice]>=2.5,<3
+discord.py[voice]>=2.6,<3
 discord-ext-voice-recv==0.5.2a179
 davey==0.1.7
 

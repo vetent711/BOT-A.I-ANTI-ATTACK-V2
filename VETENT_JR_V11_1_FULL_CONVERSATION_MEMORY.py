@@ -1316,7 +1316,7 @@ class HighLow(OwnerView):
         e.set_footer(text="VETENT JR  •  PAC CARD TABLE  •  Chọn Cao hơn / Thấp hơn hoặc Chốt")
         return e
 
-    def cash_out(self):
+    def pac_out(self):
         self.done = True
         self.stop()
         self.cog.playing.discard(self.owner_id)
@@ -1352,7 +1352,7 @@ class HighLow(OwnerView):
         self.card, self.suit = new, new_suit
         self.last_result = msg
         if self.pot >= MAX_BET * 10:
-            e = self.cash_out()
+            e = self.pac_out()
             return await i.response.edit_message(embed=e, view=None)
         await i.response.edit_message(embed=self.embed(), view=self)
 
@@ -1366,12 +1366,12 @@ class HighLow(OwnerView):
 
     @discord.ui.button(label="Chốt", emoji="💰", style=discord.ButtonStyle.success)
     async def out(self, i, _):
-        e = self.cash_out()
+        e = self.pac_out()
         await i.response.edit_message(embed=e, view=None)
 
     async def on_timeout(self):
         if not self.done:
-            e = self.cash_out()
+            e = self.pac_out()
             if self.message:
                 await self.message.edit(embed=e, view=None)
 
@@ -1395,7 +1395,7 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
         self.bombs = set(random.sample(range(9), bombs))
         self.opened = set()
         self.state = "playing"
-        self.result_text = "Chọn ô để tìm kim cương. Có thể Cash Out sau khi mở được ít nhất một ô an toàn."
+        self.result_text = ""
 
         self.cells = []
         rows = []
@@ -1405,7 +1405,7 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
                 n = row_index * 3 + col_index
                 button = discord.ui.Button(
                     style=discord.ButtonStyle.secondary,
-                    emoji="❔",
+                    label="?",
                     custom_id=f"pacmine:{uid}:{n}"
                 )
                 button.callback = self.picker(n, button)
@@ -1414,7 +1414,7 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
             rows.append(discord.ui.ActionRow(*row_buttons))
 
         self.out_button = discord.ui.Button(
-            label="Cash Out", emoji="💵", style=discord.ButtonStyle.success,
+            label="PAC OUT", emoji="💵", style=discord.ButtonStyle.success,
             custom_id=f"pacmine:{uid}:out", disabled=True
         )
         self.out_button.callback = self.out
@@ -1471,10 +1471,10 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
             self.container.accent_colour = discord.Colour.blue()
 
         if self.state == "playing":
-            self.header.content = f"🔵 **<@{self.owner_id}> started a mines game.**"
+            self.header.content = f"💣 **<@{self.owner_id}> started a mines game.**"
             self.stats.content = (
                 f"**Bet:** `{self.bet:,}`　 **Mines:** `{len(self.bombs)}`\n"
-                f"**Cash Out:** `{payout:,}` (`{self.mult:.2f}x`)\n"
+                f"**PAC OUT:** `{payout:,}` (`{self.mult:.2f}x`)\n"
                 f"**Next:** `{int(self.bet * next_mult):,}` (`{next_mult:.2f}x`)"
             )
             self.out_button.disabled = count == 0
@@ -1488,9 +1488,9 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
             self.header.content = f"💥 **<@{self.owner_id}> touched a mine!**"
             self.stats.content = (
                 f"**Bet:** `{self.bet:,}`　 **Mines:** `{len(self.bombs)}`\n"
-                f"~~**Cash Out:** `0` (`0.00x`)~~"
+                f"~~**PAC OUT:** `0` (`0.00x`)~~"
             )
-        self.status.content = self.result_text
+        self.status.content = self.result_text or "\u200b"
 
     def reveal_board(self, hit=None):
         """Kết thúc ván: hiện mọi mìn/kim cương; chỉ ô trúng mìn đỏ, ô đã mở xanh."""
@@ -1517,7 +1517,7 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
         self.cog.playing.discard(self.owner_id)
         self.cog.hl.pop(self.owner_id, None)
 
-    def cash_out(self):
+    def pac_out(self):
         if self.done or not self.opened:
             return self
         self.close()
@@ -1550,7 +1550,7 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
             self.out_button.disabled = False
             self.result_text = f"💎 Mở an toàn **{len(self.opened)}** ô."
             if len(self.opened) == 9 - len(self.bombs):
-                self.cash_out()
+                self.pac_out()
             else:
                 self.refresh()
             await i.response.edit_message(view=self)
@@ -1558,12 +1558,12 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
 
     async def out(self, i):
         if not self.done and self.opened:
-            self.cash_out()
+            self.pac_out()
             await i.response.edit_message(view=self)
 
     async def on_timeout(self):
         if not self.done and self.opened:
-            self.cash_out()
+            self.pac_out()
             if self.message:
                 await self.message.edit(view=self)
         elif not self.done:
@@ -1919,7 +1919,7 @@ class Pac(commands.Cog):
         view = self.hl.get(m.author.id)
         if not view or view.done:
             return await self.say(m, "Bạn không có ván `pac mine` hay `pac hl` nào.")
-        result = view.cash_out()
+        result = view.pac_out()
         if view.message:
             if isinstance(view, Mines):
                 # PAC Mine dùng Components V2: giữ nguyên bàn chơi trong Container.

@@ -1027,7 +1027,8 @@ async def level_cmd(interaction: discord.Interaction, member: discord.Member = N
     who = member or interaction.user
     lv, cur, need = level_of(user(who.id)["xp"])
     await interaction.response.send_message(
-        f"⭐ **{who.display_name}** · cấp {lv} · {cur}/{need} XP",
+        embed=pac_card(who, "⭐ Cấp độ", f"**Cấp {lv}**\n{bar(cur, need)}  `{cur}/{need} XP`",
+                       thumb=who.display_avatar.url, section="LEVEL"),
         allowed_mentions=NO_PING)
 
 # ---------- ADMIN COMMANDS ----------
@@ -1125,6 +1126,9 @@ CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, cash INTEGER DEFAULT 0,
 CREATE TABLE IF NOT EXISTS items(uid INTEGER, item TEXT, qty INTEGER, PRIMARY KEY(uid,item));
 CREATE TABLE IF NOT EXISTS guild_xp(gid INTEGER, uid INTEGER, xp INTEGER, PRIMARY KEY(gid,uid));
 CREATE TABLE IF NOT EXISTS level_off(channel INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS owo_stats(uid INTEGER PRIMARY KEY, battles INTEGER DEFAULT 0, wins INTEGER DEFAULT 0, cookies INTEGER DEFAULT 0, lootboxes INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS owo_daily_quest(uid INTEGER NOT NULL, day TEXT NOT NULL, hunts INTEGER DEFAULT 0, battles INTEGER DEFAULT 0, lootboxes INTEGER DEFAULT 0, PRIMARY KEY(uid,day));
+CREATE TABLE IF NOT EXISTS owo_pet_xp(uid INTEGER NOT NULL, pet TEXT NOT NULL, xp INTEGER DEFAULT 0, PRIMARY KEY(uid,pet));
 """)
 
 
@@ -1155,6 +1159,34 @@ def level_of(xp):
     return lv, xp, 100 + 50 * lv
 
 
+# ---------------- KHUNG GIAO DIỆN PAC ----------------
+C_MAIN, C_WIN, C_LOSE, C_WARN, C_GOLD, C_LOVE, C_INFO = (
+    0x8B5CF6, 0x22C55E, 0xEF4444, 0xF59E0B, 0xFACC15, 0xEC4899, 0x38BDF8)
+LINE = "▬" * 18
+
+
+def money(n):
+    return f"`{n:,}` {CUR}"
+
+
+def bar(cur, total, size=10):
+    filled = max(0, min(size, cur * size // total)) if total else 0
+    return "▰" * filled + "▱" * (size - filled)
+
+
+def pac_card(who=None, title=None, text=None, color=C_MAIN, fields=(), thumb=None, section="GAME"):
+    """Khung chung cho mọi giao diện PAC. fields = [(tên, giá trị, inline)]."""
+    e = discord.Embed(title=title, description=text, color=color)
+    if who:
+        e.set_author(name=who.display_name, icon_url=who.display_avatar.url)
+    for name, value, inline in fields:
+        e.add_field(name=name, value=value, inline=inline)
+    if thumb:
+        e.set_thumbnail(url=thumb)
+    e.set_footer(text=f"VETENT JR  •  PAC {section}")
+    return e
+
+
 # ---------------- NÚT BẤM ----------------
 class OwnerView(discord.ui.View):
     def __init__(self, owner_id, timeout=60):
@@ -1179,17 +1211,20 @@ class Confirm(OwnerView):
     async def yes(self, i, _):
         self.done = True
         self.stop()
-        await i.response.edit_message(content=self.on_yes(), view=None)
+        await i.response.edit_message(
+            content=None, embed=pac_card(title="✅ Đã xác nhận", text=self.on_yes(), color=C_WIN), view=None)
 
     @discord.ui.button(label="Từ chối", style=discord.ButtonStyle.danger)
     async def no(self, i, _):
         self.done = True
         self.stop()
-        await i.response.edit_message(content="❌ Đã từ chối.", view=None)
+        await i.response.edit_message(
+            content=None, embed=pac_card(title="❌ Đã từ chối", color=C_LOSE), view=None)
 
     async def on_timeout(self):
         if self.message and not self.done:
-            await self.message.edit(content="⌛ Hết thời gian.", view=None)
+            await self.message.edit(
+                content=None, embed=pac_card(title="⌛ Hết thời gian", color=C_WARN), view=None)
 
 
 def draw():
@@ -1289,32 +1324,34 @@ class HighLow(OwnerView):
         return {11: "J", 12: "Q", 13: "K", 14: "A"}.get(n, str(n))
 
     def card_panel(self):
-        rank = self.name(self.card)
-        suit = self.suit
-        # Khung ASCII giúp lá bài hiển thị ổn định trên mọi thiết bị Discord.
-        return (f"```text\n┌───────────┐\n"
-                f"│ {rank:<2}        │\n"
-                f"│           │\n"
-                f"│     {suit}     │\n"
-                f"│           │\n"
-                f"│        {rank:>2} │\n"
-                f"└───────────┘\n``` ")
+        rank, suit = self.name(self.card), self.suit
+        return (f"```text\n"
+                f"  ╭─────────╮\n"
+                f"  │ {rank:<2}      │\n"
+                f"  │         │\n"
+                f"  │    {suit}    │\n"
+                f"  │         │\n"
+                f"  │      {rank:>2} │\n"
+                f"  ╰─────────╯\n```")
+
+    def odds(self, higher):
+        wins = 14 - self.card if higher else self.card - 2
+        if not wins:
+            return "Không thể thắng"
+        return f"Tỉ lệ `{wins / 13:.0%}`\nThưởng `x{1 + 0.95 * (12 - wins) / wins:.2f}`"
 
     def embed(self, result=None):
-        color = discord.Color.from_rgb(190, 45, 65) if self.suit in ("♥", "♦") else discord.Color.from_rgb(42, 48, 62)
-        e = discord.Embed(
-            title="🃏  PAC HIGH • LOW",
-            description=("╭━━━━━━━━━━━━━━━━━━━━╮\n"
-                         "　**DỰ ĐOÁN LÁ BÀI TIẾP THEO**\n"
-                         "╰━━━━━━━━━━━━━━━━━━━━╯\n\n"
-                         f"{self.card_panel()}"),
-            color=color
-        )
-        e.add_field(name="💰 Tiền cược", value=f"**{self.bet:,} {CUR}**", inline=True)
-        e.add_field(name="🏦 Tiền đang giữ", value=f"**{self.pot:,} {CUR}**", inline=True)
-        e.add_field(name="📈 Lượt tiếp theo", value=result or self.last_result, inline=False)
-        e.set_footer(text="VETENT JR  •  PAC CARD TABLE  •  Chọn Cao hơn / Thấp hơn hoặc Chốt")
-        return e
+        fields = [("💵 Tiền cược", money(self.bet), True),
+                  ("🏦 Đang giữ", money(self.pot), True),
+                  ("📢 Thông báo", result or self.last_result, False)]
+        if not self.done:
+            fields += [("🔼 Cao hơn", self.odds(True), True),
+                       ("🔽 Thấp hơn", self.odds(False), True)]
+        self.out.label = f"Chốt {self.pot:,}"
+        return pac_card(self.cog.bot.get_user(self.owner_id), "🃏 PAC HIGH • LOW",
+                        self.card_panel(),
+                        0xBE2D41 if self.suit in ("♥", "♦") else 0x2A303E,
+                        fields, section="CARD TABLE")
 
     def pac_out(self):
         self.done = True
@@ -1594,9 +1631,10 @@ class Pac(commands.Cog):
         self.cooldowns[(uid, key)] = now + seconds
         return 0
 
-    async def say(self, m, text, **kw):
-        return await m.channel.send(f"**{m.author.display_name}** | {text}",
-                                    allowed_mentions=NO_PING, **kw)
+    async def say(self, m, text, title=None, color=C_MAIN, fields=(), thumb=None, section="GAME", **kw):
+        kw.setdefault("allowed_mentions", NO_PING)
+        return await m.channel.send(
+            embed=pac_card(m.author, title, text, color, fields, thumb, section), **kw)
 
     async def make_levelup_file(self, member, level, reward, levels_gained):
         """Tạo banner LEVEL UP riêng với avatar và tên người chơi."""
@@ -1709,11 +1747,29 @@ class Pac(commands.Cog):
             return await self.xuanpac(m, parts[1:])
         cmd = parts[1].lower() if len(parts) > 1 else "help"
         args = [a.lower() for a in parts[2:]]
-        aliases = {"coinflip": "cf", "balance": "donate", "blackjack": "bj", "lv": "level",
-                   "h": "hunt", "s": "slots"}
+        aliases = {"coinflip": "cf", "balance": "donate",
+                   "blackjack": "bj", "lv": "level", "h": "hunt", "s": "slots",
+                   "marry": "streamer", "propose": "streamer", "inventory": "inventory",
+                   "pets": "pets", "profile": "profile", "quest": "quest", "checklist": "quest",
+                   "lootbox": "lootbox", "crate": "lootbox", "battle": "battle", "team": "team",
+                   "equip": "equip", "sacrifice": "sacrifice", "pacdex": "owodex", "cookie": "cookie",
+                   "ship": "ship", "8b": "8b", "define": "define", "avatar": "avatar",
+                   "gif": "gif", "pic": "pic", "rename": "rename", "weapon": "weapon",
+                   "pray": "pray", "curse": "curse", "drake": "drake", "isthisa": "isthisa",
+                   "distractedbf": "distractedbf", "spongebobchicken": "spongebobchicken"}
         handler = getattr(self, "c_" + aliases.get(cmd, cmd), None)
         if handler:
             await handler(m, args)
+        elif head == "pac" and cmd in {
+            "hug","cuddle","kiss","pat","slap","punch","poke","lick","bite","tickle",
+            "highfive","wave","dance","blush","cry","smile","pout","sleepy","shrug",
+            "wag","stare","boop","hold","handholding","insult","nom","greet","happy",
+            "thumbsup","thinking","triggered","lewd","smug","grin","deredere","thonking",
+            "scoff","teehee","thumbs"
+        }:
+            await self.c_fun_action(m, args, cmd)
+        elif head == "pac":
+            await self.say(m, f"Không tìm thấy lệnh `{cmd}`. Dùng `pac help`.")
 
     async def gain_xp(self, m):
         # Mỗi tin nhắn hợp lệ trong server cộng đúng 2 XP.
@@ -1751,41 +1807,257 @@ class Pac(commands.Cog):
             log.exception("Could not create PAC level-up banner")
             await self.say(m, f"🎉 Lên cấp **{new}**! Thưởng **{reward:,} {CUR}**.")
 
+
+    # ---------- OwO-compatible modules; shared PAC wallet and animal collection ----------
+    def owo_stat(self, uid):
+        pac_king.execute("INSERT OR IGNORE INTO owo_stats(uid) VALUES(?)", (uid,))
+        row = pac_king.execute("SELECT * FROM owo_stats WHERE uid=?", (uid,)).fetchone()
+        return dict(zip(("uid","battles","wins","cookies","lootboxes"), row))
+
+    def owo_quest_row(self, uid):
+        day = datetime.now(TZ).date().isoformat()
+        pac_king.execute("INSERT OR IGNORE INTO owo_daily_quest(uid,day) VALUES(?,?)", (uid,day))
+        row = pac_king.execute(
+            "SELECT hunts,battles,lootboxes FROM owo_daily_quest WHERE uid=? AND day=?",
+            (uid,day)).fetchone()
+        return day,row
+
+    async def c_give(self, m, args):
+        return await self.give(m, ["give"] + args)
+
+    async def c_profile(self, m, args):
+        who = (self.target(m, args[0]) if args else None) or m.author
+        u = user(who.id); lv, cur, need = level_of(u["xp"]); st = self.owo_stat(who.id)
+        count = pac_king.execute("SELECT COALESCE(SUM(qty),0) FROM items WHERE uid=?", (who.id,)).fetchone()[0]
+        e = pac_card(who, "🪪 Hồ sơ người chơi",
+                     f"**⭐ Level {lv}**\n{bar(cur, need)}  `{cur}/{need} XP`\n{LINE}", fields=[
+            ("💰 Số dư", money(u["cash"]), False),
+            ("🐾 Thú", f"`{count}`", True),
+            ("⚔️ Trận thắng", f"`{st['wins']}/{st['battles']}`", True),
+            ("🍪 Cookie", f"`{st['cookies']}`", True),
+            ("💍 Hôn nhân", f"<@{u['spouse']}>" if u["spouse"] else "Độc thân", False)],
+            thumb=who.display_avatar.url, section="PROFILE")
+        await m.channel.send(embed=e, allowed_mentions=NO_PING)
+
+    async def c_inventory(self, m, args):
+        u = user(m.author.id)
+        rows = pac_king.execute("SELECT item,qty FROM items WHERE uid=? ORDER BY qty DESC", (m.author.id,)).fetchall()
+        await self.say(m, "\n".join(f"{a}  × **{q}**" for a, q in rows) or "*Kho thú đang trống.*",
+                       title="🎒 Túi đồ", fields=[
+            ("💍 Nhẫn", RINGS.get(u["ring"], ("Chưa có", 0))[0], True),
+            ("💰 Số dư", money(u["cash"]), True)], section="INVENTORY")
+
+    async def c_pets(self, m, args):
+        rows = pac_king.execute("SELECT item,qty FROM items WHERE uid=? ORDER BY qty DESC", (m.author.id,)).fetchall()
+        if not rows:
+            return await self.say(m, "Chưa có thú. Dùng `pac hunt`.", title="🐾 Đội thú", color=C_WARN)
+        fields = []
+        for a, q in rows:
+            row = pac_king.execute("SELECT xp FROM owo_pet_xp WHERE uid=? AND pet=?", (m.author.id, a)).fetchone()
+            xp = row[0] if row else 0
+            fields.append((f"{a}  × {q}", f"Cấp **{1 + xp // 100}**\n{bar(xp % 100, 100, 6)}", True))
+        await self.say(m, LINE, title="🐾 Đội thú của bạn", fields=fields, section="PETS")
+
+    async def c_quest(self, m, args):
+        day, row = self.owo_quest_row(m.author.id); hunts, battles, boxes = row
+        tasks = [("Săn 3 thú", hunts, 3, 250), ("Thắng 2 trận", battles, 2, 500), ("Mở 1 lootbox", boxes, 1, 150)]
+        fields = [(f"{'✅' if n >= goal else '▫️'} {label}",
+                   f"{bar(min(n, goal), goal)}  `{min(n, goal)}/{goal}`  •  🎁 {reward:,}", False)
+                  for label, n, goal, reward in tasks]
+        await self.say(m, f"Ngày **{day}** • tiến độ được cộng tự động\n{LINE}",
+                       title="📜 Nhiệm vụ hằng ngày", fields=fields, section="QUEST")
+
+    async def c_lootbox(self, m, args):
+        self.owo_stat(m.author.id)
+        cost = 1000
+        if not take(m.author.id, cost):
+            return await self.say(m, f"Lootbox giá {money(cost)}, bạn không đủ tiền.", title="📦 Lootbox", color=C_LOSE)
+        rewards = [("cash", 500, 35), ("cash", 1500, 25), ("cash", 4000, 10),
+                   ("animal", "🐇", 15), ("animal", "🦊", 10), ("animal", "🐯", 4), ("animal", "🐉", 1)]
+        kind, reward, _ = random.choices(rewards, weights=[x[2] for x in rewards])[0]
+        if kind == "cash":
+            add(m.author.id, reward); result = f"# 💰 +{reward:,}\nBạn nhận được {money(reward)}"
+        else:
+            pac_king.execute("INSERT INTO items VALUES(?,?,1) ON CONFLICT(uid,item) DO UPDATE SET qty=qty+1", (m.author.id, reward))
+            result = f"# {reward}\nBạn nhận được thú mới!"
+        pac_king.execute("UPDATE owo_stats SET lootboxes=lootboxes+1 WHERE uid=?", (m.author.id,))
+        day, _ = self.owo_quest_row(m.author.id)
+        pac_king.execute("UPDATE owo_daily_quest SET lootboxes=lootboxes+1 WHERE uid=? AND day=?", (m.author.id, day))
+        await self.say(m, result, title="📦 Mở Lootbox", color=C_GOLD,
+                       fields=[("💳 Số dư", money(user(m.author.id)["cash"]), False)])
+
+    async def c_battle(self, m, args):
+        self.owo_stat(m.author.id)
+        rows = pac_king.execute("SELECT item,qty FROM items WHERE uid=? AND qty>0", (m.author.id,)).fetchall()
+        if not rows:
+            return await self.say(m, "Cần có thú trước. Dùng `pac hunt`.", title="⚔️ PAC Battle", color=C_WARN)
+        animal = max(rows, key=lambda x: ANIMALS.get(x[0], (0,))[0])[0]
+        power = ANIMALS.get(animal, (1,))[0] + random.randint(1, 100)
+        enemy, enemy_power = random.choice([("Slime", 15), ("Goblin", 35), ("Wolf", 75), ("Dragon", 180), ("Demon", 260)])
+        enemy_power += random.randint(0, 100); won = power >= enemy_power
+        pac_king.execute("UPDATE owo_stats SET battles=battles+1 WHERE uid=?", (m.author.id,))
+        if won:
+            reward = random.randint(150, 450) + power; add(m.author.id, reward)
+            pac_king.execute("UPDATE owo_stats SET wins=wins+1 WHERE uid=?", (m.author.id,))
+            pac_king.execute("INSERT INTO owo_pet_xp(uid,pet,xp) VALUES(?,?,25) ON CONFLICT(uid,pet) DO UPDATE SET xp=xp+25", (m.author.id, animal))
+            day, _ = self.owo_quest_row(m.author.id)
+            pac_king.execute("UPDATE owo_daily_quest SET battles=battles+1 WHERE uid=? AND day=?", (m.author.id, day))
+            result = f"🏆 **CHIẾN THẮNG!**\nNhận {money(reward)} • {animal} +25 XP"
+        else:
+            result = "💥 **THUA TRẬN**\nHãy săn thêm thú hoặc thử lại."
+        top = max(power, enemy_power)
+        await self.say(m, f"{result}\n{LINE}", title="⚔️ PAC Battle", color=C_WIN if won else C_LOSE, fields=[
+            (f"{animal} Thú của bạn", f"{bar(power, top, 8)}\nSức mạnh `{power}`", True),
+            (f"👹 {enemy}", f"{bar(enemy_power, top, 8)}\nSức mạnh `{enemy_power}`", True)], section="BATTLE")
+
+    async def c_team(self,m,args): await self.c_pets(m,args)
+    async def c_equip(self, m, args):
+        if not args or args[0] not in ANIMALS:
+            return await self.say(m, "Dùng `pac equip 🐉`.", title="🛡️ Trang bị thú", color=C_WARN)
+        row = pac_king.execute("SELECT qty FROM items WHERE uid=? AND item=?", (m.author.id, args[0])).fetchone()
+        owned = bool(row and row[0])
+        await self.say(m, "Bạn sở hữu thú này; battle hiện tự chọn thú mạnh nhất." if owned else "Bạn chưa sở hữu thú này.",
+                       title="🛡️ Trang bị thú", color=C_WIN if owned else C_LOSE)
+
+    async def c_sacrifice(self, m, args):
+        title = "🔮 Hiến tế"
+        rows = pac_king.execute("SELECT item,qty FROM items WHERE uid=?", (m.author.id,)).fetchall()
+        if not rows:
+            return await self.say(m, "Bạn không có thú để hiến tế.", title=title, color=C_WARN)
+        animal = args[0] if args and args[0] in ANIMALS else max(rows, key=lambda x: ANIMALS[x[0]][0])[0]
+        row = pac_king.execute("SELECT qty FROM items WHERE uid=? AND item=?", (m.author.id, animal)).fetchone()
+        if not row:
+            return await self.say(m, "Bạn không sở hữu loài thú đó.", title=title, color=C_LOSE)
+        qty = min(int(args[1]), row[0]) if len(args) > 1 and args[1].isdigit() else 1
+        pac_king.execute("UPDATE items SET qty=qty-? WHERE uid=? AND item=?", (qty, m.author.id, animal))
+        pac_king.execute("DELETE FROM items WHERE uid=? AND qty<=0", (m.author.id,))
+        reward = ANIMALS[animal][0] * qty * 2; add(m.author.id, reward)
+        await self.say(m, f"Đã hiến tế {animal} × **{qty}**", title=title, color=C_GOLD, fields=[
+            ("🎁 Nhận được", money(reward), True), ("💳 Số dư", money(user(m.author.id)["cash"]), True)])
+
+    async def c_owodex(self, m, args):
+        await self.say(m, LINE, title="📖 PACdex", section="PETS",
+                       fields=[(f"{a}  •  {v[1]}%", f"Giá bán `{v[0]:,}`", True) for a, v in ANIMALS.items()])
+
+    async def c_cookie(self, m, args):
+        who = self.target(m, args[0]) if args else None
+        if not who or who.bot or who.id == m.author.id:
+            return await self.say(m, "Dùng `pac cookie @người_nhận`.", title="🍪 Cookie", color=C_WARN)
+        if not take(m.author.id, 1):
+            return await self.say(m, f"Cần {money(1)} để tặng cookie.", title="🍪 Cookie", color=C_LOSE)
+        self.owo_stat(who.id)
+        pac_king.execute("UPDATE owo_stats SET cookies=cookies+1 WHERE uid=?", (who.id,))
+        await self.say(m, f"{m.author.mention} đã tặng cookie cho {who.mention}!", title="🍪 Cookie",
+                       color=C_GOLD, thumb=who.display_avatar.url, section="SOCIAL")
+
+    async def c_ship(self, m, args):
+        mentions = list(m.mentions)
+        if len(mentions) >= 2: a, b = mentions[:2]
+        elif len(mentions) == 1: a, b = m.author, mentions[0]
+        else:
+            return await self.say(m, "Dùng `pac ship @người1 @người2`.", title="💞 Ghép đôi", color=C_WARN)
+        pct = random.randint(0, 100)
+        await self.say(m, f"**{a.display_name}**  💗  **{b.display_name}**\n# {pct}%\n{bar(pct, 100)}",
+                       title="💞 Máy đo tình yêu", color=C_LOVE, section="SOCIAL")
+
+    async def c_8b(self, m, args):
+        answer = random.choice(["Chắc chắn rồi.", "Có vẻ là vậy.", "Khả năng cao.", "Không thể đoán trước.",
+                                "Hãy hỏi lại sau.", "Đừng trông chờ.", "Không đâu.", "Rất đáng nghi."])
+        await self.say(m, f"## {answer}", title="🎱 Quả cầu tiên tri", section="FUN",
+                       fields=[("❓ Câu hỏi", " ".join(args)[:1000], False)] if args else ())
+
+    async def c_define(self, m, args):
+        if not args:
+            return await self.say(m, "Dùng `pac define <từ>`.", title="📖 Tra từ", color=C_WARN)
+        await self.say(m, "Define chưa kết nối từ điển ngoài; bạn có thể hỏi VETENT AI để tra nghĩa.", title="📖 Tra từ", color=C_INFO)
+
+    async def c_avatar(self, m, args):
+        who = (self.target(m, args[0]) if args else None) or m.author
+        e = pac_card(who, "🖼️ Ảnh đại diện", section="AVATAR")
+        e.set_image(url=who.display_avatar.url)
+        await m.channel.send(embed=e, allowed_mentions=NO_PING)
+
+    async def c_gif(self, m, args):
+        await self.say(m, "GIF search chưa kết nối nhà cung cấp GIF.", title="🎞️ GIF", color=C_INFO)
+    async def c_pic(self, m, args):
+        await self.say(m, "Ảnh ngẫu nhiên chưa kết nối nguồn ảnh.", title="🖼️ Ảnh ngẫu nhiên", color=C_INFO)
+    async def c_rename(self, m, args):
+        await self.say(m, "Đổi tên thú tùy chỉnh chưa được triển khai.", title="✏️ Đổi tên thú", color=C_INFO)
+    async def c_weapon(self, m, args):
+        await self.say(m, "Weapon/crate system chưa có; battle hiện dùng sức mạnh thú.", title="🗡️ Vũ khí", color=C_INFO)
+    async def c_pray(self, m, args):
+        who = (self.target(m, args[0]) if args else None) or m.author
+        await self.say(m, f"Cầu chúc may mắn cho {who.mention}!", title="🙏 Cầu may", color=C_GOLD, section="FUN")
+    async def c_curse(self, m, args):
+        who = self.target(m, args[0]) if args else None
+        if not who:
+            return await self.say(m, "Dùng `pac curse @user`.", title="🌩️ Nguyền rủa", color=C_WARN)
+        await self.say(m, f"{who.mention} đã bị nguyền rủa (chỉ mang tính giải trí)!", title="🌩️ Nguyền rủa", section="FUN")
+
+    async def c_fun_action(self,m,args,action):
+        who=self.target(m,args[0]) if args else None
+        verbs={"hug":"ôm","cuddle":"âu yếm","kiss":"hôn","pat":"xoa đầu","slap":"tát","punch":"đấm",
+        "poke":"chọc","lick":"liếm","bite":"cắn","tickle":"cù","highfive":"đập tay","wave":"vẫy tay",
+        "dance":"nhảy","blush":"đỏ mặt","cry":"khóc","smile":"mỉm cười","pout":"phồng má",
+        "sleepy":"buồn ngủ","shrug":"nhún vai","wag":"vẫy đuôi","stare":"nhìn","boop":"chạm mũi",
+        "hold":"nắm tay","handholding":"nắm tay","insult":"trêu chọc","nom":"ăn ngon","greet":"chào",
+        "happy":"vui vẻ","thumbsup":"giơ ngón cái","thinking":"suy nghĩ","triggered":"nổi giận",
+        "lewd":"trêu đùa","smug":"cười tự mãn","grin":"cười toe"}
+        await self.say(m, f"## {m.author.mention} {verbs.get(action, action)} {who.mention if who else 'mọi người'}!",
+                       title="✨ Tương tác", color=C_LOVE,
+                       thumb=who.display_avatar.url if who else None, section="SOCIAL")
+
+    async def c_drake(self, m, args):
+        await self.say(m, LINE, title="🧩 Drake meme", section="MEME", fields=[
+            ("❌ Không thích", "Làm việc nhà", True), ("✅ Yêu thích", "Chơi PAC cùng VETENT JR", True)])
+    async def c_isthisa(self, m, args):
+        await self.say(m, f"## {' '.join(args)[:1000] or 'Đây có phải là một tính năng mới?'}", title="🦋 Is This A...?", section="MEME")
+    async def c_distractedbf(self, m, args):
+        await self.say(m, LINE, title="👀 Distracted Boyfriend", section="MEME", fields=[
+            ("🧑 Bạn", "Tập trung làm việc", False), ("💕 Người yêu", "Gọi bạn", False), ("📱 Bạn", "Mở `pac mine`", False)])
+    async def c_spongebobchicken(self, m, args):
+        await self.say(m, "> Tôi khi định chơi một ván PAC nhưng chơi đến sáng.", title="🐔 SpongeBob Chicken", section="MEME")
+
     # ----- tiền -----
     async def c_help(self, m, args):
-        await self.say(m, "**Lệnh PAC**\n"
-            "`pac donate` xem tiền · `pac daily` · `pac mine` (đào) · `pac mine <tiền> [mìn]`\n"
-            "`pac cf <tiền|all> [h|t]` · `pac slots <tiền>` · `pac bj <tiền>` · "
-            "`pac hl <tiền>` · `pac out`\n"
-            "`pac hunt` · `pac zoo` · `pac sell`\n"
-            "`pac shop` · `pac buy <số>` · `pac streamer @ai` · `pac divorce`\n"
-            "`pac level [@ai]` · `pac level on/off` · `pac top [cash|level]`\n"
-            "`paccon give @ai <tiền>` · `xuanpac give @ai <tiền>` (admin)")
+        await self.say(m, f"Gõ lệnh trực tiếp, không cần `/`\n{LINE}", title="🎮 Trung tâm PAC", section="HELP", fields=[
+            ("💰 Kinh tế", "`pac donate` `pac daily` `pac mine`\n`pac shop` `pac buy <số>`\n`pac give @ai <tiền>`", False),
+            ("🎲 Trò chơi", "`pac mine <tiền> [mìn]` `pac bj <tiền>`\n`pac hl <tiền>` `pac out`\n`pac slots <tiền>` `pac cf <tiền> [h|t]`", False),
+            ("🐾 Thú cưng", "`pac hunt` `pac zoo` `pac pets` `pac sell`\n`pac battle` `pac sacrifice` `pac pacdex` `pac lootbox`", False),
+            ("📈 Tiến trình", "`pac profile` `pac inventory` `pac quest`\n`pac level [@ai]` `pac level on/off` `pac top [cash|level]`", False),
+            ("💞 Xã hội", "`pac marry @ai` `pac divorce`\n`pac cookie @ai` `pac ship @ai`", False),
+            ("🎉 Giải trí", "`pac 8b` `pac avatar` `pac hug/slap/pat/dance @ai`\n`pac drake` `pac isthisa` `pac distractedbf` `pac spongebobchicken`", False),
+            ("🛠️ Khác", "`paccon give @ai <tiền>` • `xuanpac give @ai <tiền>` (admin)", False)])
 
     async def c_donate(self, m, args):
-        await self.say(m, f"💵 Bạn có **{user(m.author.id)['cash']:,} {CUR}**.")
+        await self.say(m, f"# 💵 {user(m.author.id)['cash']:,}\n{CUR}", title="👛 Ví PAC", color=C_GOLD,
+                       thumb=m.author.display_avatar.url, section="WALLET")
 
     async def give(self, m, args):
+        title = "💳 Chuyển tiền"
         who = self.target(m, args[1]) if len(args) == 3 and args[0].lower() == "give" else None
         if not who or not args[2].isdecimal() or int(args[2]) <= 0:
-            return await self.say(m, "Cách dùng: `paccon give @người_nhận 500`")
+            return await self.say(m, "Cách dùng: `paccon give @người_nhận 500`", title=title, color=C_WARN)
         if who.bot or who.id == m.author.id:
-            return await self.say(m, "Không thể cho bot hoặc chính mình.")
+            return await self.say(m, "Không thể cho bot hoặc chính mình.", title=title, color=C_LOSE)
         amount = int(args[2])
         if amount > 10**12 or not take(m.author.id, amount):
-            return await self.say(m, f"Bạn không đủ {CUR}!")
+            return await self.say(m, f"Bạn không đủ {CUR}!", title=title, color=C_LOSE)
         add(who.id, amount)
-        await self.say(m, f"💳 Đã cho **{who.display_name}** {amount:,} {CUR}.")
+        await self.say(m, f"# {amount:,}\n{CUR}", title="✅ Chuyển tiền thành công", color=C_WIN, fields=[
+            ("📤 Người gửi", m.author.mention, True), ("📥 Người nhận", who.mention, True),
+            ("💳 Số dư của bạn", money(user(m.author.id)["cash"]), False)], section="WALLET")
 
     async def xuanpac(self, m, args):
+        title = "🛠️ XUANPAC"
         allowed = (m.author.id in PAC_ADMINS) if PAC_ADMINS else m.author.guild_permissions.administrator
         if not allowed:
-            return await self.say(m, "⛔ Lệnh này chỉ admin dùng được.")
+            return await self.say(m, "⛔ Lệnh này chỉ admin dùng được.", title=title, color=C_LOSE)
         who = self.target(m, args[1]) if len(args) == 3 and args[0].lower() == "give" else None
         if not who or not args[2].isdecimal():
-            return await self.say(m, "Cách dùng: `xuanpac give @ai 500`")
+            return await self.say(m, "Cách dùng: `xuanpac give @ai 500`", title=title, color=C_WARN)
         add(m.author.id, 5000)  # người GÕ LỆNH nhận 5000, đúng theo yêu cầu
-        await self.say(m, f"🎁 Bạn nhận **5,000 {CUR}**.")
+        await self.say(m, f"🎁 Bạn nhận {money(5000)}.", title=title, color=C_GOLD)
 
     async def c_daily(self, m, args):
         u = user(m.author.id)
@@ -1794,19 +2066,21 @@ class Pac(commands.Cog):
         if u["last_daily"] == today:
             left = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), TZ) - now
             h, rest = divmod(int(left.total_seconds()), 3600)
-            return await self.say(m, f"⏱️ Đã nhận rồi. Quay lại sau {h}h {rest // 60}m.")
+            return await self.say(m, f"Đã nhận rồi. Quay lại sau **{h}h {rest // 60}m**.",
+                                  title="⏱️ Quà hằng ngày", color=C_WARN)
         yesterday = (now.date() - timedelta(days=1)).isoformat()
         streak = u["streak"] + 1 if u["last_daily"] == yesterday else 1
         reward = 500 + min(streak, 30) * 50
         pac_king.execute("UPDATE users SET last_daily=?, streak=?, cash=cash+? WHERE id=?",
-                       (today, streak, reward, m.author.id))
-        text = f"📅 Nhận **{reward:,} {CUR}** · chuỗi {streak} ngày."
+                         (today, streak, reward, m.author.id))
+        fields = [("🔥 Chuỗi", f"**{streak}** ngày\n{bar(min(streak, 30), 30)}  `{min(streak, 30)}/30`", False)]
         if u["spouse"]:
             bonus = 100 * u["ring"]
             add(m.author.id, bonus)
             add(u["spouse"], bonus)
-            text += f"\n💞 Thưởng streamer: +{bonus} cho cả hai."
-        await self.say(m, text)
+            fields.append(("💞 Thưởng streamer", f"+{bonus:,} cho cả hai", False))
+        fields.append(("💳 Số dư", money(user(m.author.id)["cash"]), False))
+        await self.say(m, f"# +{reward:,}\n{CUR}", title="📅 Quà hằng ngày", color=C_WIN, fields=fields, section="DAILY")
 
     # ----- kiếm tiền -----
     async def c_mine(self, m, args):
@@ -1830,26 +2104,40 @@ class Pac(commands.Cog):
             return
         name, value, _ = random.choices(ORES, weights=[o[2] for o in ORES])[0]
         add(m.author.id, value)
-        await self.say(m, f"⛏️ Đào được {name}! +{value:,} {CUR}")
+        await self.say(m, f"## {name}\n+**{value:,}** {CUR}\n{LINE}", title="⛏️ Khai thác mỏ",
+                       color=C_GOLD if value >= 90 else C_MAIN,
+                       fields=[("💳 Số dư", money(user(m.author.id)["cash"]), False)], section="MINING")
 
     async def c_hunt(self, m, args):
         if not take(m.author.id, 5):
-            return await self.say(m, f"Cần 5 {CUR} để đi săn.")
+            return await self.say(m, f"Cần {money(5)} để đi săn.", title="🏹 Đi săn", color=C_LOSE)
         animal = random.choices(list(ANIMALS), weights=[v[1] for v in ANIMALS.values()])[0]
         pac_king.execute("INSERT INTO items VALUES(?,?,1) ON CONFLICT(uid,item) DO UPDATE SET qty=qty+1",
-                       (m.author.id, animal))
-        await self.say(m, f"🏹 Bạn bắt được {animal}!")
+                         (m.author.id, animal))
+        day, _ = self.owo_quest_row(m.author.id)
+        pac_king.execute("UPDATE owo_daily_quest SET hunts=hunts+1 WHERE uid=? AND day=?", (m.author.id, day))
+        value, rate = ANIMALS[animal]
+        rarity, color = (("🟡 Huyền thoại", C_GOLD) if rate < 1 else ("🟣 Sử thi", C_MAIN) if rate < 5
+                         else ("🔵 Hiếm", C_INFO) if rate < 20 else ("⚪ Thường", 0x94A3B8))
+        await self.say(m, f"# {animal}\nBạn đã bắt được một con thú!", title="🏹 Đi săn", color=color, fields=[
+            ("Độ hiếm", rarity, True), ("Giá bán", f"`{value:,}`", True), ("Phí săn", "`5`", True)], section="HUNT")
 
     async def c_zoo(self, m, args):
         rows = pac_king.execute("SELECT item, qty FROM items WHERE uid=?", (m.author.id,)).fetchall()
-        await self.say(m, "🦁 " + ("  ".join(f"{i}×{q}" for i, q in rows) or "Vườn thú trống."))
+        total = sum(ANIMALS[i][0] * q for i, q in rows)
+        await self.say(m, LINE if rows else "*Vườn thú trống. Dùng `pac hunt`.*", title="🦁 Vườn thú",
+                       fields=[(f"{i}  × {q}", f"`{ANIMALS[i][0] * q:,}`", True) for i, q in rows]
+                       + [("💰 Tổng giá trị", money(total), False)], section="ZOO")
 
     async def c_sell(self, m, args):
         rows = pac_king.execute("SELECT item, qty FROM items WHERE uid=?", (m.author.id,)).fetchall()
         total = sum(ANIMALS[i][0] * q for i, q in rows)
         pac_king.execute("DELETE FROM items WHERE uid=?", (m.author.id,))
         add(m.author.id, total)
-        await self.say(m, f"💰 Bán hết thú được {total:,} {CUR}.")
+        detail = "\n".join(f"{i} × {q}  →  `{ANIMALS[i][0] * q:,}`" for i, q in rows)
+        await self.say(m, detail or "*Không có thú để bán.*", title="🧾 Hóa đơn bán thú",
+                       color=C_GOLD if rows else C_WARN, fields=[
+            ("💰 Tổng thu", money(total), True), ("💳 Số dư", money(user(m.author.id)["cash"]), True)], section="SHOP")
 
     # ----- cờ bạc bằng tiền ảo -----
     async def c_cf(self, m, args):
@@ -1858,22 +2146,15 @@ class Pac(commands.Cog):
             return
         pick = "t" if len(args) > 1 and args[1].startswith("t") else "h"
         result = random.choice("ht")
-        if pick == result:
+        won = pick == result
+        if won:
             add(m.author.id, bet * 2)
-        face = "🪙" if result == "h" else "🥇"
-        chosen = "ngửa" if pick == "h" else "sấp"
-        if pick == result:
-            await m.channel.send(
-                f"**{m.author.display_name}** đã cược 💵 **{bet:,} {CUR}** và chọn **{chosen}**\n"
-                f"Đồng xu đang xoay... {face} và bạn thắng 💵 **{bet * 2:,} {CUR}!!**",
-                allowed_mentions=NO_PING
-            )
-        else:
-            await m.channel.send(
-                f"**{m.author.display_name}** đã cược 💵 **{bet:,} {CUR}** và chọn **{chosen}**\n"
-                f"Đồng xu đang xoay... {face} và bạn đã mất toàn bộ... :c",
-                allowed_mentions=NO_PING
-            )
+        names = {"h": "🪙 Ngửa", "t": "🥇 Sấp"}
+        await self.say(m, f"# {names[result]}\n" + ("🎉 **BẠN THẮNG!**" if won else "💸 **BẠN THUA** :c") + f"\n{LINE}",
+                       title="🪙 Tung đồng xu", color=C_WIN if won else C_LOSE, fields=[
+            ("Bạn chọn", names[pick], True), ("Tiền cược", f"`{bet:,}`", True),
+            ("Nhận về", f"`{bet * 2 if won else 0:,}`", True),
+            ("💳 Số dư", money(user(m.author.id)["cash"]), False)], section="COINFLIP")
 
     async def c_slots(self, m, args):
         bet = await self.bet_from(m, args[0] if args else "")
@@ -1882,13 +2163,16 @@ class Pac(commands.Cog):
         icons = {"🍒": 4, "🍋": 6, "🔔": 10, "⭐": 20, "💎": 50}
         reel = random.choices(list(icons), weights=[40, 30, 17, 9, 4], k=3)
         if len(set(reel)) == 1:
-            pay = bet * icons[reel[0]]
+            pay, verdict, color = bet * icons[reel[0]], f"🎉 **NỔ HŨ x{icons[reel[0]]}!**", C_GOLD
         elif len(set(reel)) == 2:
-            pay = int(bet * 0.8)
+            pay, verdict, color = int(bet * 0.8), "🤏 **Trúng đôi** • hoàn 80%", C_WARN
         else:
-            pay = 0
+            pay, verdict, color = 0, "💸 **Trượt rồi!**", C_LOSE
         add(m.author.id, pay)
-        await self.say(m, f"🎰 [ {' '.join(reel)} ] cược {bet:,}, nhận {pay:,} {CUR}")
+        await self.say(m, f"# ┃ {' ┃ '.join(reel)} ┃\n{verdict}\n{LINE}", title="🎰 PAC Slots", color=color, fields=[
+            ("Tiền cược", f"`{bet:,}`", True), ("Nhận về", f"`{pay:,}`", True),
+            ("Số dư", f"`{user(m.author.id)['cash']:,}`", True),
+            ("📋 Bảng thưởng (3 ô giống nhau)", "  •  ".join(f"{i} x{v}" for i, v in icons.items()), False)], section="SLOTS")
 
     async def c_bj(self, m, args):
         if m.author.id in self.playing:
@@ -1930,34 +2214,40 @@ class Pac(commands.Cog):
 
     # ----- hôn nhân -----
     async def c_shop(self, m, args):
-        await self.say(m, "💍 **Cửa hàng** (`pac buy <số>`)\n" + "\n".join(
-            f"`{k}` {n}: {p:,} {CUR}" for k, (n, p) in RINGS.items()))
+        owned = user(m.author.id)["ring"]
+        await self.say(m, f"Mua bằng lệnh `pac buy <số>`\n{LINE}", title="💍 Cửa hàng nhẫn", color=C_LOVE, fields=[
+            (f"#{k}  {n}", f"`{p:,}`\n" + ("✅ Đang dùng" if k == owned else "🔒 Đã vượt cấp" if k < owned else "🛒 Có thể mua"), True)
+            for k, (n, p) in RINGS.items()] + [("💳 Số dư", money(user(m.author.id)["cash"]), False)], section="SHOP")
 
     async def c_buy(self, m, args):
+        title = "💍 Mua nhẫn"
         key = int(args[0]) if args and args[0] in {str(k) for k in RINGS} else 0
         if not key:
-            return await self.say(m, "Dùng `pac shop` để xem mã nhẫn.")
+            return await self.say(m, "Dùng `pac shop` để xem mã nhẫn.", title=title, color=C_WARN)
         if user(m.author.id)["ring"] >= key:
-            return await self.say(m, "Bạn đã có nhẫn bằng hoặc xịn hơn.")
+            return await self.say(m, "Bạn đã có nhẫn bằng hoặc xịn hơn.", title=title, color=C_WARN)
         if not take(m.author.id, RINGS[key][1]):
-            return await self.say(m, f"Bạn không đủ {CUR}!")
+            return await self.say(m, f"Bạn không đủ {CUR}!", title=title, color=C_LOSE)
         pac_king.execute("UPDATE users SET ring=? WHERE id=?", (key, m.author.id))
-        await self.say(m, f"💍 Đã mua {RINGS[key][0]}.")
+        await self.say(m, f"Đã mua **{RINGS[key][0]}**.", title="✅ Mua thành công", color=C_WIN, fields=[
+            ("💵 Giá", money(RINGS[key][1]), True), ("💳 Số dư", money(user(m.author.id)["cash"]), True)], section="SHOP")
 
     async def c_streamer(self, m, args):
+        title = "💞 Hôn nhân"
         u = user(m.author.id)
         if not args:
             if not u["spouse"]:
-                return await self.say(m, "Bạn đang độc thân. Dùng `pac streamer @ai`.")
-            return await self.say(m, f"💞 Bạn đã cưới <@{u['spouse']}> từ {u['married_at']} "
-                                     f"với {RINGS[u['ring']][0]}.")
+                return await self.say(m, "Bạn đang độc thân. Dùng `pac streamer @ai`.", title=title, color=C_LOVE)
+            return await self.say(m, f"Bạn đã cưới <@{u['spouse']}>", title=title, color=C_LOVE, fields=[
+                ("📅 Từ ngày", u["married_at"] or "—", True),
+                ("💍 Nhẫn", RINGS.get(u["ring"], ("Chưa có", 0))[0], True)], section="SOCIAL")
         who = self.target(m, args[0])
         if not who or who.bot or who.id == m.author.id:
-            return await self.say(m, "Hãy tag một người khác (không phải bot).")
+            return await self.say(m, "Hãy tag một người khác (không phải bot).", title=title, color=C_WARN)
         if u["spouse"] or user(who.id)["spouse"]:
-            return await self.say(m, "Một trong hai đã kết hôn rồi!")
+            return await self.say(m, "Một trong hai đã kết hôn rồi!", title=title, color=C_LOSE)
         if not u["ring"]:
-            return await self.say(m, "Bạn cần mua nhẫn trước: `pac shop`.")
+            return await self.say(m, "Bạn cần mua nhẫn trước: `pac shop`.", title=title, color=C_WARN)
 
         def accept():
             a, b = user(m.author.id), user(who.id)
@@ -1966,61 +2256,65 @@ class Pac(commands.Cog):
             today = datetime.now(TZ).date().isoformat()
             for me, other in ((m.author.id, who.id), (who.id, m.author.id)):
                 pac_king.execute("UPDATE users SET spouse=?, married_at=?, ring=? WHERE id=?",
-                               (other, today, a["ring"], me))
+                                 (other, today, a["ring"], me))
             return f"💒 {m.author.mention} và {who.mention} đã kết hôn! 🎉"
 
         view = Confirm(who.id, accept)
         view.message = await m.channel.send(
-            f"💍 {who.mention}, {m.author.mention} muốn cưới bạn. Đồng ý không?", view=view)
+            who.mention, view=view, embed=pac_card(
+                m.author, "💍 Lời cầu hôn",
+                f"{m.author.mention} muốn cưới {who.mention}.\n**Bạn đồng ý không?**", C_LOVE,
+                thumb=who.display_avatar.url, section="SOCIAL"))
 
     async def c_divorce(self, m, args):
         spouse = user(m.author.id)["spouse"]
         if not spouse:
-            return await self.say(m, "Bạn chưa kết hôn.")
+            return await self.say(m, "Bạn chưa kết hôn.", title="💔 Ly hôn", color=C_WARN)
 
         def split():
             if user(m.author.id)["spouse"] != spouse:
                 return "Không có gì để hủy."
             pac_king.execute("UPDATE users SET spouse=0, married_at='', ring=0 WHERE id IN(?,?)",
-                           (m.author.id, spouse))
+                             (m.author.id, spouse))
             return "💔 Đã ly hôn. Nhẫn đã mất."
 
         view = Confirm(m.author.id, split)
-        view.message = await self.say(m, "Bạn chắc chắn muốn ly hôn?", view=view)
+        view.message = await self.say(m, "Bạn chắc chắn muốn ly hôn? Nhẫn sẽ bị mất.",
+                                      title="💔 Ly hôn", color=C_LOSE, view=view)
 
     # ----- cấp độ -----
     async def c_level(self, m, args):
         if args and args[0] in ("on", "off"):
             if not m.author.guild_permissions.manage_channels:
-                return await self.say(m, "Cần quyền Quản lý kênh.")
+                return await self.say(m, "Cần quyền Quản lý kênh.", title="🔒 Không đủ quyền", color=C_LOSE)
             sql = ("DELETE FROM level_off WHERE channel=?" if args[0] == "on"
                    else "INSERT OR IGNORE INTO level_off VALUES(?)")
             pac_king.execute(sql, (m.channel.id,))
-            return await self.say(m, f"Thông báo lên cấp ở kênh này: **{args[0]}**.")
+            return await self.say(m, f"Thông báo lên cấp ở kênh này: **{args[0]}**.", title="🔔 Cài đặt", color=C_WIN)
         who = (self.target(m, args[0]) if args else None) or m.author
         xp = user(who.id)["xp"]
         lv, cur, need = level_of(xp)
-        row = pac_king.execute("SELECT xp FROM guild_xp WHERE gid=? AND uid=?",
-                             (m.guild.id, who.id)).fetchone()
+        row = pac_king.execute("SELECT xp FROM guild_xp WHERE gid=? AND uid=?", (m.guild.id, who.id)).fetchone()
         sxp = row[0] if row else 0
         rank = pac_king.execute("SELECT COUNT(*)+1 FROM users WHERE xp>?", (xp,)).fetchone()[0]
-        filled = cur * 10 // need
-        e = discord.Embed(title=f"Cấp độ của {who.display_name}", color=0xF5A9C6)
-        e.set_thumbnail(url=who.display_avatar.url)
-        e.add_field(name=f"Toàn cầu: cấp {lv} (hạng #{rank})",
-                    value=f"{'▰' * filled}{'▱' * (10 - filled)} {cur}/{need} XP", inline=False)
-        e.add_field(name="Trong server", value=f"Cấp {level_of(sxp)[0]} · {sxp:,} XP")
-        await m.channel.send(embed=e)
+        await m.channel.send(embed=pac_card(who, "⭐ Cấp độ", f"{bar(cur, need)}  `{cur}/{need} XP`\n{LINE}", C_LOVE, [
+            ("🌍 Toàn cầu", f"Cấp **{lv}**\nHạng **#{rank}**", True),
+            ("🏠 Trong server", f"Cấp **{level_of(sxp)[0]}**\n`{sxp:,}` XP", True)],
+            who.display_avatar.url, "LEVEL"), allowed_mentions=NO_PING)
 
     async def c_top(self, m, args):
-        if args and args[0] == "level":
+        by_level = bool(args) and args[0] == "level"
+        if by_level:
             rows = pac_king.execute("SELECT uid, xp FROM guild_xp WHERE gid=? ORDER BY xp DESC LIMIT 10",
-                                  (m.guild.id,)).fetchall()
-            lines = [f"{n}. <@{u}>: cấp {level_of(x)[0]}" for n, (u, x) in enumerate(rows, 1)]
+                                    (m.guild.id,)).fetchall()
         else:
             rows = pac_king.execute("SELECT id, cash FROM users ORDER BY cash DESC LIMIT 10").fetchall()
-            lines = [f"{n}. <@{u}>: {c:,}" for n, (u, c) in enumerate(rows, 1)]
-        await self.say(m, "🏆 Bảng xếp hạng\n" + ("\n".join(lines) or "Chưa có ai."))
+        medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+        lines = [f"{medals.get(n, f'`#{n}`')}  <@{u}>  —  **{f'Cấp {level_of(x)[0]}' if by_level else f'{x:,}'}**"
+                 for n, (u, x) in enumerate(rows, 1)]
+        await self.say(m, "\n".join(lines) or "Chưa có ai.",
+                       title="🏆 Top cấp độ server" if by_level else "🏆 Top đại gia PAC",
+                       color=C_GOLD, section="RANKING")
 
 
 # ============================================================

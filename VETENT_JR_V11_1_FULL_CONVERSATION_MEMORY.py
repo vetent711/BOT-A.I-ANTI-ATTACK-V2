@@ -71,7 +71,7 @@ log = logging.getLogger("VETENT-JR")
 # GEMINI_API_KEY remains supported as the primary/legacy key.
 def _load_gemini_api_keys():
     raw = os.getenv("GEMINI_API_KEYS", "")
-    candidates = [x.strip().strip('"').strip("'") for x in re.split(r"[,;\\r\\n]+", raw) if x.strip()]
+    candidates = [x.strip().strip('"').strip("'") for x in re.split(r"[,;\r\n]+", raw) if x.strip()]
     primary = os.getenv("GEMINI_API_KEY", "").strip()
     if primary:
         candidates.insert(0, primary)

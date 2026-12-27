@@ -1405,7 +1405,7 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
                 n = row_index * 3 + col_index
                 button = discord.ui.Button(
                     style=discord.ButtonStyle.secondary,
-                    label="?",
+                    emoji="❔",
                     custom_id=f"pacmine:{uid}:{n}"
                 )
                 button.callback = self.picker(n, button)
@@ -1422,7 +1422,6 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
         self.header = discord.ui.TextDisplay("")
         self.status = discord.ui.TextDisplay("")
         self.stats = discord.ui.TextDisplay("")
-        self.footer = discord.ui.TextDisplay("")
 
         self.container = discord.ui.Container()
         self.container.add_item(self.header)
@@ -1433,7 +1432,6 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
             self.container.add_item(row)
         self.container.add_item(discord.ui.Separator())
         self.container.add_item(discord.ui.ActionRow(self.out_button))
-        self.container.add_item(self.footer)
         self.add_item(self.container)
         self.refresh()
 
@@ -1493,7 +1491,6 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
                 f"~~**Cash Out:** `0` (`0.00x`)~~"
             )
         self.status.content = self.result_text
-        self.footer.content = "VETENT JR • PAC MINE"
 
     def reveal_board(self, hit=None):
         """Kết thúc ván: hiện mọi mìn/kim cương; chỉ ô trúng mìn đỏ, ô đã mở xanh."""
@@ -1539,7 +1536,7 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
             if n in self.bombs:
                 self.close()
                 self.state = "lost"
-                self.result_text = f"💥 Bạn đã mở trúng mìn và thua **{self.bet:,} {CUR}**."
+                self.result_text = f"💥 Trúng mìn! Thua **{self.bet:,} {CUR}**."
                 self.reveal_board(hit=n)
                 self.refresh()
                 return await i.response.edit_message(view=self)

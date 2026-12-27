@@ -108,8 +108,23 @@ def _bridge_request(payload):
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise RuntimeError("Phản hồi Drive vượt giới hạn an toàn 45 MB.")
     except urllib.error.HTTPError as exc:
+        from urllib.parse import urlparse
+
+        # Identify the URL/host where the HTTP error was raised.
+        final_url = exc.geturl() or url
+        final_host = urlparse(final_url).netloc
+        redirected = final_url != url
+
+        # Read a bounded error body and redact the bridge token before logging.
         detail = exc.read(1000).decode("utf-8", "replace")
-        raise RuntimeError(f"Apps Script HTTP {exc.code}: {detail[:500]}") from exc
+        clean_detail = detail.replace(token, "[REDACTED]")[:300]
+
+        raise RuntimeError(
+            f"Apps Script HTTP {exc.code} | "
+            f"host={final_host} | "
+            f"redirected={redirected} | "
+            f"detail={clean_detail}"
+        ) from exc
     except Exception as exc:
         raise RuntimeError(f"Không kết nối được Apps Script: {exc}") from exc
     try:

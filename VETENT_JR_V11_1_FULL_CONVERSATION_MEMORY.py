@@ -1380,7 +1380,10 @@ _PAC_LAYOUT_VIEW_BASE = getattr(discord.ui, "LayoutView", discord.ui.View)
 
 
 class Mines(_PAC_LAYOUT_VIEW_BASE):
-    """PAC Mine dùng Components V2: toàn bộ bàn ô bấm nằm trong Container."""
+    """PAC Mine: bàn 3x3 theo cơ chế hiển thị OWO Mine."""
+    # Hệ số OWO Mine người dùng cung cấp cho ván có 3 mìn.
+    OWO_3_MINE_MULTIPLIERS = (1.41, 2.25, 3.94, 7.89, 19.73, 78.95)
+
     def __init__(self, cog, uid, bet, bombs):
         if not hasattr(discord.ui, "LayoutView"):
             raise RuntimeError("PAC Mine cần discord.py >= 2.6.0 để dùng Components V2.")
@@ -1392,9 +1395,8 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
         self.bombs = set(random.sample(range(9), bombs))
         self.opened = set()
         self.state = "playing"
-        self.result_text = "Chọn một ô để tìm kim cương. Có thể PAC OUT bất cứ lúc nào sau lượt mở an toàn đầu tiên."
+        self.result_text = "Chọn ô để tìm kim cương. Có thể Cash Out sau khi mở được ít nhất một ô an toàn."
 
-        # Các nút ô chơi THẬT được đặt trực tiếp trong ba ActionRow của Container.
         self.cells = []
         rows = []
         for row_index in range(3):
@@ -1403,8 +1405,7 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
                 n = row_index * 3 + col_index
                 button = discord.ui.Button(
                     style=discord.ButtonStyle.secondary,
-                    emoji="🔷",  # ô chưa mở
-                    row=None,
+                    label="?",
                     custom_id=f"pacmine:{uid}:{n}"
                 )
                 button.callback = self.picker(n, button)
@@ -1413,25 +1414,25 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
             rows.append(discord.ui.ActionRow(*row_buttons))
 
         self.out_button = discord.ui.Button(
-            label="PAC OUT", emoji="💰", style=discord.ButtonStyle.success,
+            label="Cash Out", emoji="💵", style=discord.ButtonStyle.success,
             custom_id=f"pacmine:{uid}:out", disabled=True
         )
         self.out_button.callback = self.out
 
-        self.header = discord.ui.TextDisplay("# 💎 PAC MINE")
+        self.header = discord.ui.TextDisplay("")
         self.status = discord.ui.TextDisplay("")
         self.stats = discord.ui.TextDisplay("")
-        self.footer = discord.ui.TextDisplay("VETENT JR • PAC MINI GAME")
+        self.footer = discord.ui.TextDisplay("")
 
         self.container = discord.ui.Container()
         self.container.add_item(self.header)
-        self.container.add_item(discord.ui.Separator())
         self.container.add_item(self.status)
+        self.container.add_item(self.stats)
+        self.container.add_item(discord.ui.Separator())
         for row in rows:
             self.container.add_item(row)
         self.container.add_item(discord.ui.Separator())
         self.container.add_item(discord.ui.ActionRow(self.out_button))
-        self.container.add_item(self.stats)
         self.container.add_item(self.footer)
         self.add_item(self.container)
         self.refresh()
@@ -1444,52 +1445,64 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
             return False
         return not self.done
 
-    def _first_multiplier(self):
-        # Giữ nguyên hệ số hiện tại: 3 mìn -> 1.40x.
-        raw = 0.95 * 9 / (9 - len(self.bombs))
-        return int(raw * 10) / 10
+    def multiplier_for(self, safe_count):
+        """Hệ số ứng với số kim cương đã mở; safe_count bắt đầu từ 1."""
+        if safe_count <= 0:
+            return 0.0
+        if len(self.bombs) == 3 and safe_count <= len(self.OWO_3_MINE_MULTIPLIERS):
+            return self.OWO_3_MINE_MULTIPLIERS[safe_count - 1]
+        # Giữ hỗ trợ các mức mìn khác theo xác suất tích lũy, trừ 5% house edge.
+        mines = len(self.bombs)
+        probability = 1.0
+        for k in range(safe_count):
+            probability *= (9 - mines - k) / (9 - k)
+        return round(0.95 / probability, 2) if probability > 0 else 0.0
 
     def refresh(self):
+        count = len(self.opened)
+        next_mult = self.multiplier_for(count + 1)
         payout = int(self.bet * self.mult)
-        mines = len(self.bombs)
+
         if self.state == "playing":
-            left = 9 - len(self.opened)
-            safe_left = 9 - mines - len(self.opened)
-            if not self.opened:
-                next_mult = self._first_multiplier()
-            else:
-                next_mult = self.mult * left / safe_left if safe_left > 0 else self.mult
-            next_value = int(self.bet * next_mult)
-            self.status.content = (
-                f"**🎮 Người chơi:** <@{self.owner_id}>\n"
-                f"{self.result_text}"
-            )
+            self.header.content = f"🔵 **<@{self.owner_id}> started a mines game.**"
             self.stats.content = (
-                f"**Cược:** `{self.bet:,}`　 **Mìn:** `{mines}`\n"
-                f"**Tiền có thể chốt:** `{payout:,}` (`{self.mult:.2f}x`)\n"
-                f"**Nếu mở an toàn tiếp:** `{next_value:,}` (`{next_mult:.2f}x`)"
+                f"**Bet:** `{self.bet:,}`　 **Mines:** `{len(self.bombs)}`\n"
+                f"**Cash Out:** `{payout:,}` (`{self.mult:.2f}x`)\n"
+                f"**Next:** `{int(self.bet * next_mult):,}` (`{next_mult:.2f}x`)"
             )
-            self.out_button.disabled = not bool(self.opened)
+            self.out_button.disabled = count == 0
         elif self.state == "won":
-            self.status.content = f"**💎 PAC OUT thành công!**\n{self.result_text}"
-            self.stats.content = f"**Cược:** `{self.bet:,}`　 **Mìn:** `{mines}`\n**Đã nhận:** `{payout:,}` (`{self.mult:.2f}x`)"
+            self.header.content = f"💎 **<@{self.owner_id}> cashed out!**"
+            self.stats.content = (
+                f"**Bet:** `{self.bet:,}`　 **Mines:** `{len(self.bombs)}`\n"
+                f"**Winnings:** `{payout:,}` (`{self.mult:.2f}x`)"
+            )
         else:
-            self.status.content = f"**💥 Trúng mìn!**\n{self.result_text}"
-            self.stats.content = f"**Cược:** `{self.bet:,}`　 **Mìn:** `{mines}`\n**Thua:** `{self.bet:,}`"
-        self.footer.content = "VETENT JR • PAC MINE • Components V2"
+            self.header.content = f"💥 **<@{self.owner_id}> touched a mine!**"
+            self.stats.content = (
+                f"**Bet:** `{self.bet:,}`　 **Mines:** `{len(self.bombs)}`\n"
+                f"~~**Cash Out:** `0` (`0.00x`)~~"
+            )
+        self.status.content = self.result_text
+        self.footer.content = "VETENT JR • PAC MINE"
 
     def reveal_board(self, hit=None):
+        """Kết thúc ván: hiện mọi mìn/kim cương; chỉ ô trúng mìn đỏ, ô đã mở xanh."""
         for n, button in enumerate(self.cells):
             button.disabled = True
+            button.label = None
             if n in self.bombs:
                 button.emoji = "💥" if n == hit else "💣"
-                button.style = discord.ButtonStyle.danger if n == hit else discord.ButtonStyle.secondary
-            elif n in self.opened:
-                button.emoji = "💎"
-                button.style = discord.ButtonStyle.success
+                button.style = (
+                    discord.ButtonStyle.danger
+                    if n == hit else discord.ButtonStyle.secondary
+                )
             else:
-                button.emoji = "▫️"
-                button.style = discord.ButtonStyle.secondary
+                button.emoji = "💎"
+                button.style = (
+                    discord.ButtonStyle.success
+                    if n in self.opened else discord.ButtonStyle.secondary
+                )
         self.out_button.disabled = True
 
     def close(self):
@@ -1499,11 +1512,13 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
         self.cog.hl.pop(self.owner_id, None)
 
     def cash_out(self):
+        if self.done or not self.opened:
+            return self
         self.close()
+        self.state = "won"
         pay = int(self.bet * self.mult)
         add(self.owner_id, pay)
-        self.state = "won"
-        self.result_text = f"Bạn đã chốt thành công **{pay:,} {CUR}**."
+        self.result_text = f"💎 Đã chốt thành công **{pay:,} {CUR}**."
         self.reveal_board()
         self.refresh()
         return self
@@ -1513,25 +1528,21 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
             if self.done or n in self.opened:
                 return
             if n in self.bombs:
-                self._hit = n
                 self.close()
                 self.state = "lost"
-                self.result_text = f"Bạn mở phải ô mìn và mất **{self.bet:,} {CUR}**."
+                self.result_text = f"💥 Bạn đã mở trúng mìn và thua **{self.bet:,} {CUR}**."
                 self.reveal_board(hit=n)
                 self.refresh()
                 return await i.response.edit_message(view=self)
-            if not self.opened:
-                self.mult = self._first_multiplier()
-            else:
-                left = 9 - len(self.opened)
-                self.mult *= left / (left - len(self.bombs))
+
             self.opened.add(n)
-            button.emoji = "💎"
+            self.mult = self.multiplier_for(len(self.opened))
             button.label = None
+            button.emoji = "💎"
             button.disabled = True
             button.style = discord.ButtonStyle.success
             self.out_button.disabled = False
-            self.result_text = f"💎 Tìm thấy kim cương! Đã mở **{len(self.opened)}** ô an toàn."
+            self.result_text = f"💎 Mở an toàn **{len(self.opened)}** ô."
             if len(self.opened) == 9 - len(self.bombs):
                 self.cash_out()
             else:
@@ -1545,8 +1556,16 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
             await i.response.edit_message(view=self)
 
     async def on_timeout(self):
-        if not self.done:
+        if not self.done and self.opened:
             self.cash_out()
+            if self.message:
+                await self.message.edit(view=self)
+        elif not self.done:
+            self.close()
+            self.state = "lost"
+            self.result_text = "⌛ Hết thời gian. Ván chơi đã kết thúc."
+            self.reveal_board()
+            self.refresh()
             if self.message:
                 await self.message.edit(view=self)
 

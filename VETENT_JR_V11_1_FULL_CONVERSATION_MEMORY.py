@@ -1416,6 +1416,33 @@ class Mines(OwnerView):
         e = discord.Embed(color=color)
         mines = len(self.bombs)
         payout = int(self.bet * self.mult)
+
+        # Bàn PAC Mine được dựng thành một khung trực quan ngay trong embed.
+        # Các nút Discord bên dưới vẫn là ô bấm thật để giữ nguyên gameplay.
+        def board_frame():
+            tiles = []
+            for n in range(9):
+                if n in self.bombs and state != "playing":
+                    mark = "💥" if getattr(self, "_hit", None) == n else "💣"
+                elif n in self.opened:
+                    mark = "💎"
+                elif state == "playing":
+                    mark = "❔"
+                else:
+                    mark = "▫️"
+                tiles.append(mark)
+            return (
+                "```\n"
+                "╭─────────┬─────────┬─────────╮\n"
+                f"│    {tiles[0]}    │    {tiles[1]}    │    {tiles[2]}    │\n"
+                "├─────────┼─────────┼─────────┤\n"
+                f"│    {tiles[3]}    │    {tiles[4]}    │    {tiles[5]}    │\n"
+                "├─────────┼─────────┼─────────┤\n"
+                f"│    {tiles[6]}    │    {tiles[7]}    │    {tiles[8]}    │\n"
+                "╰─────────┴─────────┴─────────╯\n"
+                "```"
+            )
+
         if state == "playing":
             left = 9 - len(self.opened)
             safe_left = 9 - mines - len(self.opened)
@@ -1425,21 +1452,24 @@ class Mines(OwnerView):
                 next_mult = self.mult * left / safe_left if safe_left > 0 else self.mult
             next_value = int(self.bet * next_mult)
             e.description = (
-                f"{heading}\n\n"
+                f"# 💎 PAC MINE\n{heading}\n\n"
+                f"{board_frame()}\n"
                 f"**Bet:** `{self.bet:,}`　 **Mines:** `{mines}`\n"
                 f"**PAC OUT:** `{payout:,}` (`{self.mult:.2f}x`)\n"
                 f"**Next:** `{next_value:,}` (`{next_mult:.2f}x`)"
             )
         elif state == "won":
             e.description = (
-                f"{heading}\n\n"
+                f"# 💎 PAC MINE\n{heading}\n\n"
+                f"{board_frame()}\n"
                 f"**Bet:** `{self.bet:,}`　 **Mines:** `{mines}`\n"
                 f"**PAC OUT:** `{payout:,}` (`{self.mult:.2f}x`)\n"
                 f"~~**Next:** `{payout:,}` (`{self.mult:.2f}x`)~~"
             )
         else:
             e.description = (
-                f"{heading}\n\n"
+                f"# 💎 PAC MINE\n{heading}\n\n"
+                f"{board_frame()}\n"
                 f"**Bet:** `{self.bet:,}`　 **Mines:** `{mines}`\n"
                 f"~~**PAC OUT:** `{payout:,}` (`{self.mult:.2f}x`)~~\n"
                 f"~~**Next:** `{payout:,}` (`{self.mult:.2f}x`)~~"
@@ -1480,6 +1510,7 @@ class Mines(OwnerView):
             if self.done or n in self.opened:
                 return
             if n in self.bombs:
+                self._hit = n
                 self.close()
                 self.reveal_board(hit=n)
                 return await i.response.edit_message(

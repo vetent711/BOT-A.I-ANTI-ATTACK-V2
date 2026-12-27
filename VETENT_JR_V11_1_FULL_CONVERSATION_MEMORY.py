@@ -67,7 +67,20 @@ logging.basicConfig(
 log = logging.getLogger("VETENT-JR")
 
 # ---------- AI CONFIG ----------
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+# GEMINI_API_KEYS accepts multiple keys separated by commas or newlines.
+# GEMINI_API_KEY remains supported as the primary/legacy key.
+def _load_gemini_api_keys():
+    raw = os.getenv("GEMINI_API_KEYS", "")
+    candidates = [x.strip().strip('"').strip("'") for x in re.split(r"[,;\\r\\n]+", raw) if x.strip()]
+    primary = os.getenv("GEMINI_API_KEY", "").strip()
+    if primary:
+        candidates.insert(0, primary)
+    # Preserve order while removing duplicates.
+    return list(dict.fromkeys(x for x in candidates if x))
+
+
+GEMINI_API_KEYS = _load_gemini_api_keys()
+GEMINI_API_KEY = GEMINI_API_KEYS[0] if GEMINI_API_KEYS else ""
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 AI_GOOGLE_SEARCH_ENABLED = os.getenv("AI_GOOGLE_SEARCH_ENABLED", "true").strip().lower() == "true"
 GEMINI_TTS_MODEL = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts").strip()
@@ -1955,7 +1968,7 @@ class DiagnosticsHandler(logging.Handler):
 
 
 def redact(text: str) -> str:
-    for secret in (TOKEN, GEMINI_API_KEY):
+    for secret in (TOKEN, *GEMINI_API_KEYS):
         if secret:
             text = text.replace(secret, "[REDACTED]")
     return text
@@ -2115,8 +2128,8 @@ class VetentAI(commands.Cog):
         self.feedback_ready = {}
         self.slots = asyncio.Semaphore(3)  # tối đa 3 yêu cầu AI cùng lúc
         log.info(
-            "AI loaded | gemini_key=%s model=%s search=%s",
-            bool(GEMINI_API_KEY), GEMINI_MODEL, AI_GOOGLE_SEARCH_ENABLED,
+            "AI loaded | gemini_keys=%s model=%s search=%s",
+            len(GEMINI_API_KEYS), GEMINI_MODEL, AI_GOOGLE_SEARCH_ENABLED,
         )
 
     async def cog_load(self):
@@ -2142,17 +2155,46 @@ class VetentAI(commands.Cog):
 
     # ----- Gemini -----
     async def _post_gemini(self, payload, model=GEMINI_MODEL):
+        if not GEMINI_API_KEYS:
+            raise RuntimeError("Chưa cấu hình GEMINI_API_KEY hoặc GEMINI_API_KEYS.")
         url = GEMINI_URL.format(model=model)
-        headers = {"x-goog-api-key": GEMINI_API_KEY}
-        for attempt in range(3):
-            async with self.session.post(url, json=payload, headers=headers) as resp:
-                if resp.status == 200:
-                    return await resp.json()
-                detail = redact(await resp.text())[:300]
-                if resp.status in (429, 500, 502, 503, 504) and attempt < 2:
-                    await asyncio.sleep(2 ** attempt * 2)
-                    continue
-                raise GeminiError(resp.status, detail)
+        last_error = None
+
+        # Multiple keys are for resilience (e.g. invalid/revoked key), not quota bypass.
+        # A 429 is treated as a project/account quota signal: back off and stop;
+        # do not hop to another Google account to evade the provider's limit.
+        for key_index, api_key in enumerate(GEMINI_API_KEYS):
+            headers = {"x-goog-api-key": api_key}
+            for attempt in range(3):
+                async with self.session.post(url, json=payload, headers=headers) as resp:
+                    if resp.status == 200:
+                        return await resp.json()
+                    detail = redact(await resp.text())[:300]
+                    last_error = GeminiError(resp.status, detail)
+
+                    invalid_key = (
+                        resp.status == 401
+                        or (resp.status == 400 and "API_KEY_INVALID" in detail.upper())
+                    )
+                    if invalid_key and key_index < len(GEMINI_API_KEYS) - 1:
+                        log.warning("Gemini key %s rejected as invalid; trying configured backup key.", key_index + 1)
+                        break
+
+                    if resp.status in (429, 500, 502, 503, 504) and attempt < 2:
+                        await asyncio.sleep(2 ** attempt * 2)
+                        continue
+                    raise last_error
+
+                # Only reached when the current key returned HTTP 401.
+                if last_error and (
+                    last_error.status == 401
+                    or (last_error.status == 400 and "API_KEY_INVALID" in str(last_error).upper())
+                ):
+                    break
+
+        if last_error:
+            raise last_error
+        raise RuntimeError("Không có Gemini API key khả dụng.")
 
     @staticmethod
     def _parse(data):
@@ -2214,8 +2256,8 @@ class VetentAI(commands.Cog):
 
     async def tts(self, text):
         """Tạo WAV bằng Gemini TTS qua Interactions API."""
-        if not GEMINI_API_KEY:
-            raise RuntimeError("Thiếu GEMINI_API_KEY nên không thể tạo giọng nói.")
+        if not GEMINI_API_KEYS:
+            raise RuntimeError("Thiếu GEMINI_API_KEY hoặc GEMINI_API_KEYS nên không thể tạo giọng nói.")
 
         payload = {
             "model": GEMINI_TTS_MODEL,
@@ -2228,44 +2270,52 @@ class VetentAI(commands.Cog):
                 "speech_config": [{"voice": GEMINI_TTS_VOICE}],
             },
         }
-        headers = {"x-goog-api-key": GEMINI_API_KEY}
         async with self.slots:
-            for attempt in range(3):
-                async with self.session.post(
-                    GEMINI_INTERACTIONS_URL, json=payload, headers=headers
-                ) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
+            for key_index, api_key in enumerate(GEMINI_API_KEYS):
+                headers = {"x-goog-api-key": api_key}
+                for attempt in range(3):
+                    async with self.session.post(
+                        GEMINI_INTERACTIONS_URL, json=payload, headers=headers
+                    ) as resp:
+                        if resp.status == 200:
+                            data = await resp.json()
 
-                        # Interactions API REST trả audio trong steps[].content[];
-                        # output_audio.data chỉ là dạng tiện ích ở một số response/SDK.
-                        encoded = (data.get("output_audio") or {}).get("data")
-                        if not encoded:
-                            for step in data.get("steps") or []:
-                                if step.get("type") != "model_output":
-                                    continue
-                                for part in step.get("content") or []:
-                                    if part.get("type") == "audio" and part.get("data"):
-                                        encoded = part["data"]
+                            # Interactions API REST trả audio trong steps[].content[];
+                            # output_audio.data chỉ là dạng tiện ích ở một số response/SDK.
+                            encoded = (data.get("output_audio") or {}).get("data")
+                            if not encoded:
+                                for step in data.get("steps") or []:
+                                    if step.get("type") != "model_output":
+                                        continue
+                                    for part in step.get("content") or []:
+                                        if part.get("type") == "audio" and part.get("data"):
+                                            encoded = part["data"]
+                                            break
+                                    if encoded:
                                         break
-                                if encoded:
-                                    break
 
-                        if not encoded:
-                            raise ValueError(
-                                "Gemini TTS trả HTTP 200 nhưng không tìm thấy audio "
-                                "trong output_audio.data hoặc steps[].content[].data."
-                            )
-                        audio = base64.b64decode(encoded)
-                        if not audio:
-                            raise ValueError("Gemini TTS trả về dữ liệu âm thanh rỗng.")
-                        return audio
+                            if not encoded:
+                                raise ValueError(
+                                    "Gemini TTS trả HTTP 200 nhưng không tìm thấy audio "
+                                    "trong output_audio.data hoặc steps[].content[].data."
+                                )
+                            audio = base64.b64decode(encoded)
+                            if not audio:
+                                raise ValueError("Gemini TTS trả về dữ liệu âm thanh rỗng.")
+                            return audio
 
-                    detail = redact(await resp.text())[:500]
-                    if resp.status in (429, 500, 502, 503, 504) and attempt < 2:
-                        await asyncio.sleep(2 ** attempt * 2)
-                        continue
-                    raise GeminiError(resp.status, detail)
+                        detail = redact(await resp.text())[:500]
+                        if resp.status in (429, 500, 502, 503, 504) and attempt < 2:
+                            await asyncio.sleep(2 ** attempt * 2)
+                            continue
+                        invalid_key = (
+                            resp.status == 401
+                            or (resp.status == 400 and "API_KEY_INVALID" in detail.upper())
+                        )
+                        if invalid_key and key_index < len(GEMINI_API_KEYS) - 1:
+                            log.warning("Gemini TTS key %s rejected as invalid; trying configured backup key.", key_index + 1)
+                            break
+                        raise GeminiError(resp.status, detail)
 
         raise RuntimeError("Gemini TTS không trả về âm thanh sau 3 lần thử.")
 
@@ -2368,7 +2418,7 @@ class VetentAI(commands.Cog):
                 return
 
     async def _chat(self, message, prompt, referenced=None):
-        if not GEMINI_API_KEY:
+        if not GEMINI_API_KEYS:
             return await self.send(message, "⚠️ AI chưa được cấu hình. Quản trị viên cần thêm `GEMINI_API_KEY`.")
         key = (message.guild.id, message.author.id)
         now = time.monotonic()
@@ -2697,7 +2747,7 @@ class VetentAI(commands.Cog):
     async def review(self, interaction: discord.Interaction):
         if not self.is_owner(interaction.user):
             return await interaction.response.send_message("Chỉ chủ bot dùng được lệnh này.", ephemeral=True)
-        if not GEMINI_API_KEY:
+        if not GEMINI_API_KEYS:
             return await interaction.response.send_message("Chưa cấu hình GEMINI_API_KEY.", ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
         with open(__file__, encoding="utf-8") as handle:
@@ -2862,7 +2912,7 @@ class VetentVoice(commands.Cog):
         if not self.ffmpeg:
             log.error("TTS unavailable: FFmpeg executable was not found.")
             return False
-        if not GEMINI_API_KEY:
+        if not GEMINI_API_KEYS:
             log.error("TTS unavailable: GEMINI_API_KEY is empty.")
             return False
         if voice.is_playing() or voice.is_paused():

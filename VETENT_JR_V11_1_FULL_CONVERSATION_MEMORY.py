@@ -1646,9 +1646,8 @@ EMOJI_URL = "https://cdn.jsdelivr.net/npm/emoji-datasource-twitter@15.1.2/img/tw
 ENEMY_ICONS = {"Slime": "🦠", "Dơi": "🦇", "Goblin": "👺", "Bộ xương": "💀", "Wolf": "🐺",
                "Orc": "👹", "Golem": "🗿", "Dragon": "🐲", "Demon": "😈"}
 _ICONS = {}
-# Emoji động cho ô đang quay, dạng <a:pacspin:ID>. Để trống thì bot đổi emoji ngẫu nhiên mỗi nhịp.
-SPIN_EMOJI = os.getenv("PAC_SPIN_EMOJI", "")
-SPIN_MS = 110  # thời gian mỗi khung quay; tăng số này để quay chậm hơn
+FRAME_MS = 40         # thời gian mỗi khung: càng nhỏ quay càng nhanh (không nên dưới 20)
+STAGE_SECONDS = 2.2   # thời gian trước khi mỗi ô dừng: càng lớn quay càng lâu
 ACCENTS = {C_WIN: (34, 197, 94), C_LOSE: (239, 68, 68), C_WARN: (245, 158, 11),
            C_GOLD: (250, 204, 21), C_INFO: (56, 189, 248), C_MAIN: (139, 92, 246)}
 
@@ -1699,7 +1698,7 @@ def _text(d, xy, value, size, fill, width=560, bold=True, anchor="mm"):
 
 
 def render_game(title, rows, verdict, color, left="", right="", pool=(), fixed=()):
-    """Trả về (GIF quay hoặc None, ảnh PNG kết quả). Ô trong fixed đứng yên."""
+    """Trả về (danh sách GIF quay, ảnh PNG kết quả). Mỗi GIF dừng thêm một ô."""
     from PIL import Image, ImageDraw
     rows = [list(r) for r in rows]
     cols = max(len(r) for r in rows)
@@ -1751,19 +1750,20 @@ def render_game(title, rows, verdict, color, left="", right="", pool=(), fixed=(
     out = io.BytesIO()
     if not reels:
         frame(set(), 0, True).save(out, format="PNG")
-        return None, out.getvalue()
-    frames, shown, step = [], set(), 1  # khung đầu đã lệch để nhìn ra đang quay
-    for i in reels:
-        for _ in range(7):
-            frames.append(frame(shown, step, False))
-            step += 1
-        shown.add(i)
-    frames.append(frame(shown, step, True))
-    frames[0].save(out, format="GIF", save_all=True, append_images=frames[1:], loop=0,
-                   duration=[SPIN_MS] * (len(frames) - 1) + [3000])
-    final = io.BytesIO()
-    frames[-1].save(final, format="PNG")
-    return out.getvalue(), final.getvalue()
+        return [], out.getvalue()
+    pool = pool[:6]
+    order = reels[:1] + reels[2:][::-1] + reels[1:2]  # ô giữa dừng sau cùng
+    spins = []
+    for n in range(len(order)):
+        shown = set(order[:n])
+        # một vòng đủ mọi biểu tượng nên GIF lặp không bị giật
+        frames = [frame(shown, step, False) for step in range(len(pool) * 3)]
+        gif = io.BytesIO()
+        frames[0].save(gif, format="GIF", save_all=True, append_images=frames[1:],
+                       duration=FRAME_MS, loop=0)
+        spins.append(gif.getvalue())
+    frame(set(order), 0, True).save(out, format="PNG")
+    return spins, out.getvalue()
 
 
 def render_playing_card(rank, suit, color, note):
@@ -2412,71 +2412,40 @@ class Pac(commands.Cog):
 
     async def play(self, m, title, rows, verdict, color, left="", right="",
                    pool=(), fixed=(), note=None, section="GAME"):
-        """Có pool: máy quay bằng tin nhắn chữ kiểu OwO. Không có: gửi ảnh. Tiền đã xử lý trước."""
-        if pool:
-            return await self.spin(m, title, rows, verdict, left, right, list(pool), fixed, note)
+        """Gửi ảnh máy game, có quay nếu có pool. Tiền đã được xử lý trước khi gọi."""
         try:
-            spin, final = await asyncio.to_thread(
+            spins, final = await asyncio.to_thread(
                 render_game, title, rows, verdict, color, left, right, list(pool), fixed)
 
-            def page(data, ext, shade):
-                embed = pac_card(m.author, None, note, shade, section=section)
-                embed.set_image(url=f"attachment://pac.{ext}")
-                return embed, discord.File(io.BytesIO(data), filename=f"pac.{ext}")
+            def file(data, ext):
+                return discord.File(io.BytesIO(data), filename=f"pac.{ext}")
 
-            if not spin:
-                embed, file = page(final, "png", color)
-                return await m.channel.send(embed=embed, file=file, allowed_mentions=NO_PING)
-            embed, file = page(spin, "gif", C_MAIN)
-            msg = await m.channel.send(embed=embed, file=file, allowed_mentions=NO_PING)
-            # chờ quay đủ một vòng (cộng thời gian tải ảnh) rồi thay bằng ảnh kết quả
-            reels = len(rows[0]) - len(fixed)
-            await asyncio.sleep(reels * 7 * SPIN_MS / 1000 + 1.0)
-            embed, file = page(final, "png", color)
-            try:
-                return await msg.edit(embed=embed, attachments=[file])
-            except discord.HTTPException:
-                embed, file = page(final, "png", color)
-                return await m.channel.send(embed=embed, file=file, allowed_mentions=NO_PING)
+            # gửi ảnh dạng tệp đính kèm (không bọc trong embed) để GIF tự chạy
+            owner = f"**{discord.utils.escape_markdown(m.author.display_name)}**"
+            shown_note = f"{owner}\n{note}" if note else owner
+            msg = None
+            for data in spins:
+                try:
+                    if msg:
+                        await msg.edit(attachments=[file(data, "gif")])
+                    else:
+                        msg = await m.channel.send(owner, file=file(data, "gif"), allowed_mentions=NO_PING)
+                except discord.HTTPException:
+                    if not msg:
+                        raise
+                    break
+                await asyncio.sleep(max(STAGE_SECONDS, 3.5 / len(spins)))
+            if msg:
+                try:
+                    return await msg.edit(content=shown_note, attachments=[file(final, "png")],
+                                          allowed_mentions=NO_PING)
+                except discord.HTTPException:
+                    pass
+            return await m.channel.send(shown_note, file=file(final, "png"), allowed_mentions=NO_PING)
         except Exception:
             log.exception("Could not render PAC game image")
-            text = " ".join(rows[0]) + f"\n**{verdict}**\n{left}  {right}"
+            text = " ".join(rows[0]) + f"\n**{verdict.replace('*', '')}**\n{left}  {right}"
             return await self.say(m, text, title=title, color=color, section=section)
-
-    async def spin(self, m, title, rows, verdict, left, right, pool, fixed, note):
-        name = discord.utils.escape_markdown(m.author.display_name)
-        reels = [i for i in range(len(rows[0])) if i not in fixed]
-        # dừng ô đầu, rồi ô cuối, ô giữa mở sau cùng để hồi hộp
-        order = reels[:1] + reels[2:][::-1] + reels[1:2]
-
-        def screen(stopped, done):
-            cells = [rows[0][i] if i in fixed or i in stopped
-                     else SPIN_EMOJI or random.choice(pool) for i in range(len(rows[0]))]
-            lines = [f"**`___{title}___`**",
-                     f"`|` {' '.join(cells)} `|`  **{name}** • {left}"]
-            if done:
-                lines += [f"`|` {' '.join(row)} `|`" for row in rows[1:]]
-                lines.append(f"`|         |`  **{verdict.replace(chr(42), '')}**" + (f" • {right}" if right else ""))
-                if note:
-                    lines.append(note)
-            else:
-                lines.append("`|         |`  *đang quay...*")
-            lines.append("`|_________|`")
-            return "\n".join(lines)
-
-        msg = await m.channel.send(screen(set(), False), allowed_mentions=NO_PING)
-        for n in range(1, max(len(order), 2)):
-            await asyncio.sleep(0.9)
-            try:
-                await msg.edit(content=screen(set(order[:n]), False), allowed_mentions=NO_PING)
-            except discord.HTTPException:
-                log.warning("PAC spin edit failed", exc_info=True)
-        await asyncio.sleep(1.0)
-        final = screen(set(order), True)
-        try:
-            await msg.edit(content=final, allowed_mentions=NO_PING)
-        except discord.HTTPException:
-            await m.channel.send(final, allowed_mentions=NO_PING)
 
     def target(self, m, arg):
         found = re.fullmatch(r"<@!?(\d+)>", arg or "")

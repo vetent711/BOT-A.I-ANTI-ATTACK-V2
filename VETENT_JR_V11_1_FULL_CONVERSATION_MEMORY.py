@@ -1646,6 +1646,8 @@ EMOJI_URL = "https://cdn.jsdelivr.net/npm/emoji-datasource-twitter@15.1.2/img/tw
 ENEMY_ICONS = {"Slime": "🦠", "Dơi": "🦇", "Goblin": "👺", "Bộ xương": "💀", "Wolf": "🐺",
                "Orc": "👹", "Golem": "🗿", "Dragon": "🐲", "Demon": "😈"}
 _ICONS = {}
+# Emoji động cho ô đang quay, dạng <a:pacspin:ID>. Để trống thì bot đổi emoji ngẫu nhiên mỗi nhịp.
+SPIN_EMOJI = os.getenv("PAC_SPIN_EMOJI", "")
 SPIN_MS = 110  # thời gian mỗi khung quay; tăng số này để quay chậm hơn
 ACCENTS = {C_WIN: (34, 197, 94), C_LOSE: (239, 68, 68), C_WARN: (245, 158, 11),
            C_GOLD: (250, 204, 21), C_INFO: (56, 189, 248), C_MAIN: (139, 92, 246)}
@@ -2410,7 +2412,9 @@ class Pac(commands.Cog):
 
     async def play(self, m, title, rows, verdict, color, left="", right="",
                    pool=(), fixed=(), note=None, section="GAME"):
-        """Gửi ảnh máy game. Tiền đã được xử lý trước khi gọi."""
+        """Có pool: máy quay bằng tin nhắn chữ kiểu OwO. Không có: gửi ảnh. Tiền đã xử lý trước."""
+        if pool:
+            return await self.spin(m, title, rows, verdict, left, right, list(pool), fixed, note)
         try:
             spin, final = await asyncio.to_thread(
                 render_game, title, rows, verdict, color, left, right, list(pool), fixed)
@@ -2438,6 +2442,41 @@ class Pac(commands.Cog):
             log.exception("Could not render PAC game image")
             text = " ".join(rows[0]) + f"\n**{verdict}**\n{left}  {right}"
             return await self.say(m, text, title=title, color=color, section=section)
+
+    async def spin(self, m, title, rows, verdict, left, right, pool, fixed, note):
+        name = discord.utils.escape_markdown(m.author.display_name)
+        reels = [i for i in range(len(rows[0])) if i not in fixed]
+        # dừng ô đầu, rồi ô cuối, ô giữa mở sau cùng để hồi hộp
+        order = reels[:1] + reels[2:][::-1] + reels[1:2]
+
+        def screen(stopped, done):
+            cells = [rows[0][i] if i in fixed or i in stopped
+                     else SPIN_EMOJI or random.choice(pool) for i in range(len(rows[0]))]
+            lines = [f"**`___{title}___`**",
+                     f"`|` {' '.join(cells)} `|`  **{name}** • {left}"]
+            if done:
+                lines += [f"`|` {' '.join(row)} `|`" for row in rows[1:]]
+                lines.append(f"`|         |`  **{verdict.replace(chr(42), '')}**" + (f" • {right}" if right else ""))
+                if note:
+                    lines.append(note)
+            else:
+                lines.append("`|         |`  *đang quay...*")
+            lines.append("`|_________|`")
+            return "\n".join(lines)
+
+        msg = await m.channel.send(screen(set(), False), allowed_mentions=NO_PING)
+        for n in range(1, max(len(order), 2)):
+            await asyncio.sleep(0.9)
+            try:
+                await msg.edit(content=screen(set(order[:n]), False), allowed_mentions=NO_PING)
+            except discord.HTTPException:
+                log.warning("PAC spin edit failed", exc_info=True)
+        await asyncio.sleep(1.0)
+        final = screen(set(order), True)
+        try:
+            await msg.edit(content=final, allowed_mentions=NO_PING)
+        except discord.HTTPException:
+            await m.channel.send(final, allowed_mentions=NO_PING)
 
     def target(self, m, arg):
         found = re.fullmatch(r"<@!?(\d+)>", arg or "")

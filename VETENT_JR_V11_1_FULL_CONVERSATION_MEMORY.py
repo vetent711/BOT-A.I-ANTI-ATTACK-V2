@@ -11,6 +11,7 @@ import time
 import asyncio
 import logging
 import sqlite3
+import threading
 import json
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
@@ -103,7 +104,7 @@ app = Flask(__name__)
 
 @app.route("/")
 def home():
-    return "VETENT JR V12 - AI + PAC + Advanced Security is running."
+    return "VETENT JR V18 - AI + PAC + Advanced Security is running."
 
 def run_web():
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", "8080")))
@@ -111,8 +112,43 @@ def run_web():
 def keep_alive():
     Thread(target=run_web, daemon=True).start()
 
+# ---------- THREAD-SAFE SQLITE ----------
+class _LockedCursor:
+    def __init__(self, cursor, lock): self._cursor, self._lock = cursor, lock
+    def __getattr__(self, name):
+        value = getattr(self._cursor, name)
+        if callable(value):
+            def call(*args, **kwargs):
+                with self._lock:
+                    result = value(*args, **kwargs)
+                    return _LockedCursor(result, self._lock) if isinstance(result, sqlite3.Cursor) else result
+            return call
+        with self._lock: return value
+    def __iter__(self): return self
+    def __next__(self):
+        with self._lock: return next(self._cursor)
+
+class ThreadSafeDB:
+    """Serializes one SQLite connection across event-loop and worker threads."""
+    def __init__(self, connection):
+        self._conn = connection
+        self.lock = threading.RLock()
+    def __getattr__(self, name):
+        value = getattr(self._conn, name)
+        if callable(value):
+            def call(*args, **kwargs):
+                with self.lock:
+                    result = value(*args, **kwargs)
+                    return _LockedCursor(result, self.lock) if isinstance(result, sqlite3.Cursor) else result
+            return call
+        with self.lock: return value
+    def atomic(self): return self.lock
+
 # ---------- DATABASE ----------
-db = sqlite3.connect(DB_PATH, check_same_thread=False)
+db = ThreadSafeDB(sqlite3.connect(DB_PATH, check_same_thread=False, timeout=10))
+db.execute("PRAGMA journal_mode=WAL")
+db.execute("PRAGMA busy_timeout=10000")
+db.execute("PRAGMA synchronous=NORMAL")
 db.execute("""
 CREATE TABLE IF NOT EXISTS blacklist (
     guild_id INTEGER NOT NULL,
@@ -229,8 +265,8 @@ def calculate_similarity(a: str, b: str) -> float:
         return 0.0
     return SequenceMatcher(None, a, b).ratio()
 
-def is_ai_message(message: discord.Message) -> bool:
-    """Tin nhắn đang chat với AI: gọi 'vetent', tag bot hoặc reply tin của bot."""
+async def is_ai_message(message: discord.Message) -> bool:
+    """Nhận diện hội thoại AI; fetch reply gốc khi không còn trong cache."""
     content = (message.content or "").strip()
     lowered = content.lower()
     head = lowered.split(maxsplit=1)[0] if lowered else ""
@@ -242,11 +278,28 @@ def is_ai_message(message: discord.Message) -> bool:
         return False
     if bot.user in message.mentions:
         return True
-    original = message.reference.resolved if message.reference else None
-    return isinstance(original, discord.Message) and original.author.id == bot.user.id
+    ref = message.reference
+    if not ref or not ref.message_id:
+        return False
+    original = getattr(ref, "cached_message", None) or getattr(ref, "resolved", None)
+    if isinstance(original, discord.Message):
+        return original.author.id == bot.user.id
+    try:
+        original = await asyncio.wait_for(message.channel.fetch_message(ref.message_id), timeout=3.0)
+        return original.author.id == bot.user.id
+    except (discord.NotFound, discord.Forbidden, discord.HTTPException, asyncio.TimeoutError):
+        # Không kết luận đây là reply bot nếu không thể xác minh.
+        return False
 
 def is_protected_identity(guild: discord.Guild, user_id: int) -> bool:
-    return user_id == guild.owner_id or user_id in GLOBAL_WHITELIST_IDS
+    """Protect server owner, configured whitelist and the explicitly named bot owner."""
+    if user_id == guild.owner_id or user_id in GLOBAL_WHITELIST_IDS:
+        return True
+    if AI_OWNER_ID and user_id == AI_OWNER_ID:
+        return True
+    # Username is a fallback only; set AI_OWNER_ID in Render for permanent protection.
+    member = guild.get_member(user_id)
+    return bool(member and (member.name.casefold() == AI_OWNER_USERNAME.casefold() or member.display_name.casefold() == AI_OWNER_USERNAME.casefold()))
 
 async def is_protected_bot_target(guild: discord.Guild, user: discord.abc.User) -> bool:
     # Chỉ bảo vệ chính con bot này và danh sách trắng toàn cục.
@@ -292,7 +345,9 @@ async def permanent_ban(
 ):
     if user is None or bot.user is None:
         return
-    if user.id == bot.user.id or is_protected_identity(guild, user.id):
+    if (user.id == bot.user.id or
+            getattr(user, "name", "").casefold() == AI_OWNER_USERNAME.casefold() or
+            is_protected_identity(guild, user.id)):
         log.warning("Protected identity was not banned: %s (%s)", user, user.id)
         return
 
@@ -489,40 +544,26 @@ async def on_member_join(member: discord.Member):
             log.exception("Re-ban failed")
         return
 
-    # Tự cấp role và gửi lời chào cho thành viên mới.
-    # Chỉ áp dụng trong server có đúng role/kênh được cấu hình bên dưới.
+    # Welcome automation for THE LIEMS NIGHT MARE; IDs are only configured for that server.
     welcome_role = guild.get_role(1582792468607402085)
-    if welcome_role is None:
-        log.error("Welcome role 1582792468607402085 not found in guild %s", guild.id)
-    else:
-        try:
-            await member.add_roles(
-                welcome_role,
-                reason="VETENT JR: tự động cấp role cho thành viên mới"
-            )
-            log.info("Assigned welcome role %s to member %s in guild %s",
-                     welcome_role.id, member.id, guild.id)
-        except discord.Forbidden:
-            log.error(
-                "Cannot assign welcome role in guild %s: check Manage Roles and bot role hierarchy",
-                guild.id
-            )
-        except discord.HTTPException:
-            log.exception("Failed assigning welcome role to member %s", member.id)
-
     welcome_channel = guild.get_channel(1582803167198973972)
-    if welcome_channel is None:
-        log.error("Welcome channel 1582803167198973972 not found in guild %s", guild.id)
-    elif isinstance(welcome_channel, (discord.TextChannel, discord.Thread)):
+    if welcome_role is not None:
+        try:
+            await member.add_roles(welcome_role, reason="VETENT JR: welcome role")
+        except (discord.Forbidden, discord.HTTPException):
+            log.exception("Welcome role assignment failed in guild %s", guild.id)
+    else:
+        log.debug("Welcome role %s not configured in guild %s", 1582792468607402085, guild.id)
+    if welcome_channel is not None:
         try:
             await welcome_channel.send(
                 f"chào mừng {member.mention} đã đến với THE LIEMS NIGHT MARE",
                 allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False)
             )
-        except discord.Forbidden:
-            log.error("Cannot send welcome message in channel %s", welcome_channel.id)
-        except discord.HTTPException:
-            log.exception("Failed sending welcome message for member %s", member.id)
+        except (discord.Forbidden, discord.HTTPException):
+            log.exception("Welcome message failed in guild %s", guild.id)
+    else:
+        log.debug("Welcome channel %s not configured in guild %s", 1582803167198973972, guild.id)
 
     now = time.time()
     arrivals = join_tracker[guild.id]
@@ -810,37 +851,47 @@ async def on_guild_role_update(before, after):
     actor, _ = await get_recent_audit_actor(
         guild, discord.AuditLogAction.role_update, after.id, max_age=20
     )
-    if actor is None or actor.id == getattr(bot.user, "id", None) or is_protected_identity(guild, actor.id):
+    if actor is None or actor.id == getattr(bot.user, "id", None):
         return
-    try:
-        member = guild.get_member(actor.id) or await guild.fetch_member(actor.id)
-    except (discord.NotFound, discord.HTTPException):
-        member = None
-    if member is None or not member.guild_permissions.manage_roles:
-        # Gỡ quyền Administrator vừa được cấp nếu actor không có quyền quản lý role.
-        perms = after.permissions
+    if getattr(actor, "name", "").casefold() == AI_OWNER_USERNAME.casefold():
+        return
+    if is_protected_identity(guild, actor.id):
+        return
+
+    # Check the bot's own Manage Roles permission and hierarchy before rollback.
+    perms = after.permissions
+    me = guild.me
+    can_revert = bool(me and me.guild_permissions.manage_roles and me.top_role > after)
+    if can_revert:
         try:
-            await after.edit(permissions=discord.Permissions(perms.value & ~discord.Permissions(administrator=True).value),
-                             reason="VETENT JR: chặn cấp Administrator trái phép")
+            await after.edit(
+                permissions=discord.Permissions(perms.value & ~discord.Permissions(administrator=True).value),
+                reason=f"VETENT JR: rollback unauthorized Administrator grant by {actor} ({actor.id})"
+            )
+            record_security_event(guild, "ADMIN-GRANT-BLOCKED",
+                                  f"{actor} ({actor.id}) cấp Administrator cho {after.name}; đã gỡ quyền")
         except (discord.Forbidden, discord.HTTPException):
-            log.exception("Could not rollback unexpected Administrator grant")
-        record_security_event(guild, "ADMIN-GRANT-BLOCKED", f"{actor} ({actor.id}) cấp Administrator cho {after.name}")
-        await permanent_ban(guild, actor, "ANTI-ADMIN-GRANT: cấp quyền Administrator trái phép")
+            log.exception("Could not rollback Administrator grant for role %s", after.id)
+            record_security_event(guild, "ADMIN-GRANT-ROLLBACK-FAILED",
+                                  f"Không thể gỡ Administrator khỏi {after.name}; actor={actor} ({actor.id})")
     else:
-        # Vẫn ghi nhận và báo chủ server: Manage Roles không đồng nghĩa việc cấp
-        # Administrator là an toàn. Không tự ban quản trị viên chỉ vì một lần đổi quyền.
-        record_security_event(guild, "ADMIN-GRANT", f"{actor} ({actor.id}) cấp Administrator cho {after.name}")
-        try:
-            owner = guild.owner or await bot.fetch_user(guild.owner_id)
-            if owner:
-                await owner.send(
-                    f"⚠️ **VETENT JR – CẢNH BÁO QUYỀN ADMINISTRATOR**\n"
-                    f"Server: **{guild.name}**\nNgười thực hiện: {actor} (`{actor.id}`)\n"
-                    f"Role được cấp quyền: **{after.name}** (`{after.id}`)\n"
-                    "Hãy kiểm tra Audit Log nếu đây không phải thay đổi được cho phép."
-                )
-        except discord.HTTPException:
-            log.exception("Could not notify owner about Administrator grant")
+        reason = "Bot thiếu Manage Roles hoặc role của bot không cao hơn role vừa bị cấp Administrator."
+        log.error("ADMIN-GRANT-INSUFFICIENT-ROLE | guild=%s role=%s actor=%s", guild.id, after.id, actor.id)
+        record_security_event(guild, "ADMIN-GRANT-INSUFFICIENT-ROLE",
+                              f"{reason} actor={actor} ({actor.id}); role={after.name} ({after.id})")
+
+    # Không ban Admin/Mod chỉ vì hành vi này; báo chủ server để xử lý tiếp.
+    try:
+        owner = guild.owner or await bot.fetch_user(guild.owner_id)
+        if owner:
+            await owner.send(
+                f"⚠️ **VETENT JR – ĐÃ CHẶN CẤP ADMINISTRATOR**\n"
+                f"Server: **{guild.name}**\nNgười thực hiện: {actor} (`{actor.id}`)\n"
+                f"Role: **{after.name}** (`{after.id}`)\n"
+                f"{('Bot đã gỡ quyền Administrator vừa được thêm.' if can_revert else reason)}"
+            )
+    except discord.HTTPException:
+        log.warning("Could not DM guild owner about unauthorized Administrator grant")
 
 async def handle_external_app_output(message):
     """Theo dõi output của bot/app/webhook và quy trách nhiệm cho người gọi nếu Discord cung cấp metadata."""
@@ -958,11 +1009,26 @@ async def on_message(message: discord.Message):
         )
         return
 
-    # Lệnh game do phần GAME xử lý, không tính vào chống spam, không bị ban
-    # Kể cả gõ sai cú pháp cũng không bị ban; gõ dồn dập thì chỉ bị xóa tin
-    head = content.split(maxsplit=1)[0].lower() if content else ""
-    if (not author.bot and not is_mass_mention and len(content) <= 60
-            and head in ("pac", "paccon", "xuanpac")):
+    # Chỉ miễn Anti-Spam cho lệnh PAC hợp lệ. Chuỗi rác vẫn đi vào bộ đếm chung.
+    parts_for_check = content.split()
+    head = parts_for_check[0].lower() if parts_for_check else ""
+    pac_aliases = {"coinflip", "balance", "blackjack", "lv", "h", "s", "marry", "propose",
+                   "inventory", "pets", "profile", "quest", "checklist", "lootbox", "crate",
+                   "battle", "team", "equip", "sacrifice", "pacdex", "cookie", "ship", "8b",
+                   "define", "avatar", "gif", "bc", "tx", "oantuti", "cauca", "pic", "rename",
+                   "weapon", "achievements", "achievement", "market", "evolve", "skill", "skills",
+                   "guild", "boss", "raid", "dungeon", "pvp", "craft", "event", "dailyshop",
+                   "dailybuy", "pray", "curse", "drake", "isthisa", "distractedbf", "spongebobchicken",
+                   "mine", "cf", "donate", "out", "daily", "hl", "bj", "streamer", "divorce", "help",
+                   "give", "fun_action"}
+    pac_cog = bot.get_cog("Pac")
+    pac_methods = {name[2:] for name in dir(pac_cog) if name.startswith("c_")} if pac_cog else set()
+    valid_pac = (head == "pac" and (len(parts_for_check) == 1 or
+                 parts_for_check[1].lower() in pac_aliases or
+                 parts_for_check[1].lower() in pac_methods))
+    valid_pac = valid_pac or (head == "paccon" and len(parts_for_check) >= 2 and parts_for_check[1].lower() == "give")
+    valid_pac = valid_pac or (head == "xuanpac" and len(parts_for_check) >= 2 and parts_for_check[1].lower() == "give")
+    if not author.bot and not is_mass_mention and len(content) <= 120 and valid_pac:
         sent = game_tracker[(guild.id, author.id)]
         now = time.time()
         sent.append(now)
@@ -971,7 +1037,7 @@ async def on_message(message: discord.Message):
         if len(sent) > 5:
             try:
                 await message.delete()
-            except discord.HTTPException:
+            except (discord.Forbidden, discord.HTTPException):
                 pass
         return
 
@@ -980,8 +1046,11 @@ async def on_message(message: discord.Message):
     history = tracker[key]
     now = time.time()
 
-    tracked_text = content if content else "[EMBED_OR_ATTACHMENT]"
-    history.append((now, tracked_text, message.id, message.channel.id))
+    # Chỉ so sánh nội dung chữ thực tế. Tin chỉ có ảnh/file không được đưa
+    # vào cụm similarity vì tên file/kích thước không chứng minh ảnh giống nhau.
+    tracked_text = content
+    if tracked_text:
+        history.append((now, tracked_text, message.id, message.channel.id))
     while history and now - history[0][0] > SIMILAR_SPAM_WINDOW:
         history.popleft()
 
@@ -1019,10 +1088,13 @@ async def on_message(message: discord.Message):
         )
         history.clear()
 
-        # Người đang chat với AI không bị ban: chỉ xóa loạt tin lặp.
-        if not author.bot and not is_mass_mention and is_ai_message(message):
-            await purge_exact_messages(guild, refs)
-            return
+        # AI replies and unresolved reply references are never escalated to permanent bans.
+        if not author.bot and not is_mass_mention:
+            ai_message = await is_ai_message(message)
+            unresolved_reply = message.reference is not None and not ai_message
+            if ai_message or unresolved_reply:
+                await purge_exact_messages(guild, refs)
+                return
 
         prefix = "ANTI-BOT-SPAM" if author.bot else "ANTI-SPAM"
         await permanent_ban(
@@ -1295,7 +1367,7 @@ async def destroy_cmd(
 PAC_MESSAGE = (
     "YÊU BỐ ĐƯỜNG QUANG CƯỜNG - ROLE SERVER SẼ KHÔNG CHO TỰ TIỆN , "
     "THAM GIA EVENT HÀNG TUẦN THÌ SẼ CÓ ROLE , HOẶC ĐĂNG KÍ VÀ THEO DÕI KÊNH "
-    "XUANPAC - CƯƠNG QUÀNG THÌ SẼ CÓ ROLE"
+    "XUANPAC - CƯƠNG QUÀNG THÌ SẼ CÓ ROLE."
 )
 
 @bot.tree.command(name="pac", description="Gửi thông báo role của server (Admin).")
@@ -1327,16 +1399,32 @@ async def pac(interaction: discord.Interaction):
         )
         return
 
-    await interaction.followup.send("✅ Đã gửi thông báo (không tag @everyone).", ephemeral=True)
+    note = "✅ Đã gửi thông báo (không tag @everyone)."
+    await interaction.followup.send(note, ephemeral=True)
 
-# ---------- SLASH COMMAND: /obito ----------
 @bot.tree.command(name="obito", description="Gửi câu trêu Obito.")
 @app_commands.guild_only()
+@app_commands.checks.cooldown(1, 10.0, key=lambda i: (i.guild_id, i.user.id))
 async def obito(interaction: discord.Interaction):
     await interaction.response.send_message(
         "djt djt djt djt djt djt thằng obito",
         allowed_mentions=discord.AllowedMentions.none()
     )
+
+
+@obito.error
+async def obito_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
+    if isinstance(error, app_commands.CommandOnCooldown):
+        message = f"⏳ Chờ {error.retry_after:.1f} giây rồi dùng lại nhé."
+        if interaction.response.is_done():
+            await interaction.followup.send(message, ephemeral=True)
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
+        return
+    log.exception("/obito failed", exc_info=error)
+    if not interaction.response.is_done():
+        await interaction.response.send_message("Không thể thực hiện lệnh lúc này.", ephemeral=True)
+
 
 # ---------- SLASH COMMAND: /level ----------
 @bot.tree.command(name="level", description="Xem cấp độ PAC.")
@@ -1351,16 +1439,16 @@ async def level_cmd(interaction: discord.Interaction, member: discord.Member = N
 @commands.guild_only()
 async def help(ctx: commands.Context):
     embed = discord.Embed(
-        title="🛡️ VETENT JR V12 - AUTONOMOUS SECURITY",
+        title="🛡️ VETENT JR V18 - AUTONOMOUS SECURITY",
         description="Anti-Nuke | Anti-Spam | Anti-Bot/App Raid | Anti-Webhook | Admin Grant Monitor | Role Burst Detection | Persistent Blacklist",
         color=discord.Color.blue()
     )
     embed.add_field(name="/deffend", value="Khóa phòng chat để phòng chống RAID (Admin)", inline=False)
     embed.add_field(name="/undeffend", value="Khôi phục quyền chat đã lưu trước /deffend (Admin)", inline=False)
+    embed.add_field(name="/obito", value="Gửi câu trêu Obito (cooldown 10 giây)", inline=False)
     embed.add_field(name="/destroy [target]", value="Xóa tin trùng lặp ≥75% ở kênh/danh mục chọn, bỏ trống = toàn server (Admin)", inline=False)
     embed.add_field(name="Bảo mật V12", value="Phát hiện webhook trái phép/spam, cảnh báo cấp Administrator, phát hiện tạo role hàng loạt và theo dõi spam từ bot/app bên ngoài.", inline=False)
-    embed.add_field(name="/pac", value="Gửi thông báo role (không tag @everyone, Admin)", inline=False)
-    embed.add_field(name="/obito", value="Gửi câu: djt djt djt djt djt djt thằng obito", inline=False)
+    embed.add_field(name="/pac", value="Gửi thông báo role không tag @everyone (Admin)", inline=False)
     embed.add_field(name="!unblacklist <ID>", value="Gỡ blacklist và ban (Chủ server)", inline=False)
     embed.add_field(name="!blacklist", value="Xem số ID đang bị blacklist", inline=False)
     embed.add_field(name="pac help", value="Xem lệnh game PAC", inline=False)
@@ -1556,7 +1644,10 @@ WEAPONS = {1: ("🗡️ Dao găm", 2_000, 25), 2: ("⚔️ Song kiếm", 10_000,
 GIPHY_API_KEY = os.getenv("GIPHY_API_KEY", "")
 
 # ---------------- DỮ LIỆU GAME ----------------
-pac_king = sqlite3.connect(PAC_DB_PATH, isolation_level=None)
+pac_king = ThreadSafeDB(sqlite3.connect(PAC_DB_PATH, isolation_level=None, check_same_thread=False, timeout=10))
+pac_king.execute("PRAGMA journal_mode=WAL")
+pac_king.execute("PRAGMA busy_timeout=10000")
+pac_king.execute("PRAGMA synchronous=NORMAL")
 pac_king.executescript("""
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, cash TEXT DEFAULT '0',
   xp TEXT DEFAULT '0', last_daily TEXT DEFAULT '', streak INTEGER DEFAULT 0,
@@ -2461,7 +2552,10 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
         if not self.done and self.opened:
             self.pac_out()
             if self.message:
-                await self.message.edit(view=self)
+                try:
+                    await self.message.edit(view=self)
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    log.debug("PAC Mine message unavailable during timeout")
         elif not self.done:
             self.close()
             add(self.owner_id, self.bet)  # chưa mở ô nào: hoàn cược
@@ -2470,7 +2564,10 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
             self.reveal_board()
             self.refresh()
             if self.message:
-                await self.message.edit(view=self)
+                try:
+                    await self.message.edit(view=self)
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    log.debug("PAC Mine message unavailable during timeout")
 
 
 # ---------------- LỆNH GAME ----------------
@@ -2485,6 +2582,17 @@ class Pac(commands.Cog):
         self.warned = {}    # uid -> đã nhắc chờ cho lượt nào
         self.playing = set()  # người đang chơi bj/hl
         self.hl = {}
+        self.http_session = None
+
+    async def cog_load(self):
+        timeout = aiohttp.ClientTimeout(total=8)
+        self.http_session = aiohttp.ClientSession(
+            timeout=timeout, headers={"User-Agent": "VETENT-JR-Bot/18.0 (Discord bot)"}
+        )
+
+    async def cog_unload(self):
+        if self.http_session and not self.http_session.closed:
+            await self.http_session.close()
 
     def wait(self, uid, key, seconds):
         now = time.monotonic()
@@ -2919,16 +3027,17 @@ class Pac(commands.Cog):
 
     async def fetch_json(self, url, **params):
         try:
-            timeout = aiohttp.ClientTimeout(total=8)
-            headers = {"User-Agent": "VETENT-JR-Bot/11.4 (Discord bot)"}
-            async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-                async with session.get(url, params=params or None) as r:
-                    if r.status == 404:
-                        return {}
-                    r.raise_for_status()
-                    return await r.json()
+            if self.http_session is None or self.http_session.closed:
+                self.http_session = aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=8),
+                    headers={"User-Agent": "VETENT-JR-Bot/18.0 (Discord bot)"}
+                )
+            async with self.http_session.get(url, params=params or None) as r:
+                if r.status == 404:
+                    return {}
+                r.raise_for_status()
+                return await r.json()
         except Exception as exc:
-            # không log URL vì có thể chứa API key
             log.warning("PAC fetch failed: %s", type(exc).__name__)
             return None
 
@@ -4457,56 +4566,67 @@ class VetentAI(commands.Cog):
         try:
             from memory_sync import _download_latest_snapshot
             snapshot, modified = await asyncio.to_thread(_download_latest_snapshot)
-            # Import is idempotent: exact same records are ignored on subsequent restores.
-            added_memory = added_history = 0
-            for item in snapshot["ai_memory"]:
-                if not isinstance(item, dict):
-                    continue
-                content = str(item.get("content", ""))
-                if not content.strip():
-                    continue
-                cur = db.execute(
-                    """INSERT OR IGNORE INTO ai_memory(guild_id,user_id,kind,content,created_at)
-                       VALUES(?,?,?,?,?)""",
-                    (int(item["guild_id"]), int(item["user_id"]), str(item.get("kind", "fact"))[:30],
-                     content, float(item.get("created_at", time.time()))))
-                added_memory += max(0, cur.rowcount)
-            for item in snapshot["ai_chat_history"]:
-                if not isinstance(item, dict) or item.get("role") not in ("user", "model"):
-                    continue
-                content = str(item.get("content", ""))
-                if not content.strip():
-                    continue
-                cur = db.execute(
-                    """INSERT INTO ai_chat_history(guild_id,user_id,role,content,created_at)
-                       SELECT ?,?,?,?,? WHERE NOT EXISTS (
-                         SELECT 1 FROM ai_chat_history WHERE guild_id=? AND user_id=?
-                           AND role=? AND content=? AND created_at=?
-                       )""",
-                    (int(item["guild_id"]), int(item["user_id"]), item["role"], content,
-                     float(item.get("created_at", time.time())), int(item["guild_id"]),
-                     int(item["user_id"]), item["role"], content,
-                     float(item.get("created_at", time.time()))))
-                added_history += max(0, cur.rowcount)
-            # Restore auxiliary bot state and PAC economy with idempotent upserts.
-            restored_extra = 0
-            for table, target_conn in (("blacklist", db), ("lockdown_backup", db),
-                                       ("ai_feedback", db), ("users", pac_king),
-                                       ("items", pac_king), ("guild_xp", pac_king),
-                                       ("level_off", pac_king)):
-                rows = (snapshot.get("extra_state") or {}).get(table, [])
-                if not rows:
-                    continue
-                for item in rows:
-                    if not isinstance(item, dict) or not item:
+            # Serialize both connections and take snapshots to compensate if a commit fails.
+            with db.atomic(), pac_king.atomic():
+                db_snapshot = sqlite3.connect(":memory:")
+                pac_snapshot = sqlite3.connect(":memory:")
+                db._conn.backup(db_snapshot)
+                pac_king._conn.backup(pac_snapshot)
+                snapshots_ready = True
+                db.execute("BEGIN IMMEDIATE")
+                pac_king.execute("BEGIN IMMEDIATE")
+                # Import is idempotent: exact same records are ignored on subsequent restores.
+                added_memory = added_history = 0
+                for item in snapshot["ai_memory"]:
+                    if not isinstance(item, dict):
                         continue
-                    cols = list(item.keys())
-                    sql = (f"INSERT OR IGNORE INTO {table} "
-                           f"({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})")
-                    target_conn.execute(sql, [item[c] for c in cols])
-                    restored_extra += 1
-            db.commit()
-            pac_king.commit()
+                    content = str(item.get("content", ""))
+                    if not content.strip():
+                        continue
+                    cur = db.execute(
+                        """INSERT OR IGNORE INTO ai_memory(guild_id,user_id,kind,content,created_at)
+                           VALUES(?,?,?,?,?)""",
+                        (int(item["guild_id"]), int(item["user_id"]), str(item.get("kind", "fact"))[:30],
+                         content, float(item.get("created_at", time.time()))))
+                    added_memory += max(0, cur.rowcount)
+                for item in snapshot["ai_chat_history"]:
+                    if not isinstance(item, dict) or item.get("role") not in ("user", "model"):
+                        continue
+                    content = str(item.get("content", ""))
+                    if not content.strip():
+                        continue
+                    cur = db.execute(
+                        """INSERT INTO ai_chat_history(guild_id,user_id,role,content,created_at)
+                           SELECT ?,?,?,?,? WHERE NOT EXISTS (
+                             SELECT 1 FROM ai_chat_history WHERE guild_id=? AND user_id=?
+                               AND role=? AND content=? AND created_at=?
+                           )""",
+                        (int(item["guild_id"]), int(item["user_id"]), item["role"], content,
+                         float(item.get("created_at", time.time())), int(item["guild_id"]),
+                         int(item["user_id"]), item["role"], content,
+                         float(item.get("created_at", time.time()))))
+                    added_history += max(0, cur.rowcount)
+                # Restore auxiliary bot state and PAC economy with idempotent upserts.
+                restored_extra = 0
+                for table, target_conn in (("blacklist", db), ("lockdown_backup", db),
+                                           ("ai_feedback", db), ("users", pac_king),
+                                           ("items", pac_king), ("guild_xp", pac_king),
+                                           ("level_off", pac_king)):
+                    rows = (snapshot.get("extra_state") or {}).get(table, [])
+                    if not rows:
+                        continue
+                    for item in rows:
+                        if not isinstance(item, dict) or not item:
+                            continue
+                        cols = list(item.keys())
+                        sql = (f"INSERT OR IGNORE INTO {table} "
+                               f"({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})")
+                        target_conn.execute(sql, [item[c] for c in cols])
+                        restored_extra += 1
+                db.commit()
+                pac_king.commit()
+                db_snapshot.close()
+                pac_snapshot.close()
             self.histories.clear()
             await ctx.reply(
                 f"✅ Khôi phục/ghép backup thành công (Drive cập nhật: {modified}).\n"
@@ -4514,7 +4634,21 @@ class VetentAI(commands.Cog):
                 f"Bản ghi hệ thống/PAC ghép thêm: **{restored_extra}**.\n"
                 "Dữ liệu hiện có được giữ; bản ghi cùng khóa sẽ được cập nhật từ backup.", mention_author=False)
         except Exception as exc:
-            db.rollback()
+            try: db.rollback()
+            except sqlite3.Error: pass
+            try: pac_king.rollback()
+            except sqlite3.Error: pass
+            # Compensate if one side committed before the other side failed.
+            for snapshot_conn, target in (
+                (locals().get("db_snapshot"), db),
+                (locals().get("pac_snapshot"), pac_king),
+            ) if locals().get("snapshots_ready", False) else ():
+                if snapshot_conn is not None:
+                    try:
+                        with target.atomic(): snapshot_conn.backup(target._conn)
+                        snapshot_conn.close()
+                    except sqlite3.Error:
+                        log.exception("Could not compensate cloud-restore database snapshot")
             log.exception("Cloud restore failed")
             await ctx.reply(f"❌ Khôi phục thất bại: {str(exc)[:180]}", mention_author=False)
 
@@ -4857,10 +4991,10 @@ async def on_ready():
         except discord.HTTPException:
             log.exception("Slash command sync failed")
 
-    log.info("VETENT JR V12 online as %s (%s)", bot.user, bot.user.id)
+    log.info("VETENT JR V18 online as %s (%s)", bot.user, bot.user.id)
     log.info("Connected to %d servers", len(bot.guilds))
     await bot.change_presence(
-        activity=discord.Game(name="VETENT JR V12 | AI + PAC + Security")
+        activity=discord.Game(name="VETENT JR V18 | AI + PAC + Security")
     )
 
     for guild in bot.guilds:

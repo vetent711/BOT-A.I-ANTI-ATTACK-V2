@@ -1646,6 +1646,7 @@ EMOJI_URL = "https://cdn.jsdelivr.net/npm/emoji-datasource-twitter@15.1.2/img/tw
 ENEMY_ICONS = {"Slime": "🦠", "Dơi": "🦇", "Goblin": "👺", "Bộ xương": "💀", "Wolf": "🐺",
                "Orc": "👹", "Golem": "🗿", "Dragon": "🐲", "Demon": "😈"}
 _ICONS = {}
+SPIN_MS = 110  # thời gian mỗi khung quay; tăng số này để quay chậm hơn
 ACCENTS = {C_WIN: (34, 197, 94), C_LOSE: (239, 68, 68), C_WARN: (245, 158, 11),
            C_GOLD: (250, 204, 21), C_INFO: (56, 189, 248), C_MAIN: (139, 92, 246)}
 
@@ -1696,7 +1697,7 @@ def _text(d, xy, value, size, fill, width=560, bold=True, anchor="mm"):
 
 
 def render_game(title, rows, verdict, color, left="", right="", pool=(), fixed=()):
-    """Trả về (bytes, đuôi file). Có pool: GIF quay hàng đầu, ô trong fixed đứng yên."""
+    """Trả về (GIF quay hoặc None, ảnh PNG kết quả). Ô trong fixed đứng yên."""
     from PIL import Image, ImageDraw
     rows = [list(r) for r in rows]
     cols = max(len(r) for r in rows)
@@ -1748,18 +1749,19 @@ def render_game(title, rows, verdict, color, left="", right="", pool=(), fixed=(
     out = io.BytesIO()
     if not reels:
         frame(set(), 0, True).save(out, format="PNG")
-        return out.getvalue(), "png"
-    frames, shown, step = [], set(), 0
+        return None, out.getvalue()
+    frames, shown, step = [], set(), 1  # khung đầu đã lệch để nhìn ra đang quay
     for i in reels:
         for _ in range(7):
             frames.append(frame(shown, step, False))
             step += 1
         shown.add(i)
     frames.append(frame(shown, step, True))
-    # không truyền loop: GIF chỉ chạy một lần rồi dừng ở kết quả
-    frames[0].save(out, format="GIF", save_all=True, append_images=frames[1:],
-                   duration=[90] * (len(frames) - 1) + [60000])
-    return out.getvalue(), "gif"
+    frames[0].save(out, format="GIF", save_all=True, append_images=frames[1:], loop=0,
+                   duration=[SPIN_MS] * (len(frames) - 1) + [3000])
+    final = io.BytesIO()
+    frames[-1].save(final, format="PNG")
+    return out.getvalue(), final.getvalue()
 
 
 def render_playing_card(rank, suit, color, note):
@@ -2410,15 +2412,28 @@ class Pac(commands.Cog):
                    pool=(), fixed=(), note=None, section="GAME"):
         """Gửi ảnh máy game. Tiền đã được xử lý trước khi gọi."""
         try:
-            data, ext = await asyncio.to_thread(
+            spin, final = await asyncio.to_thread(
                 render_game, title, rows, verdict, color, left, right, list(pool), fixed)
-            name = f"pac.{ext}"
-            # khi còn quay thì không lộ kết quả ở màu viền hay chữ
-            embed = pac_card(m.author, None, note, C_MAIN if ext == "gif" else color, section=section)
-            embed.set_image(url=f"attachment://{name}")
-            return await m.channel.send(
-                embed=embed, file=discord.File(io.BytesIO(data), filename=name),
-                allowed_mentions=NO_PING)
+
+            def page(data, ext, shade):
+                embed = pac_card(m.author, None, note, shade, section=section)
+                embed.set_image(url=f"attachment://pac.{ext}")
+                return embed, discord.File(io.BytesIO(data), filename=f"pac.{ext}")
+
+            if not spin:
+                embed, file = page(final, "png", color)
+                return await m.channel.send(embed=embed, file=file, allowed_mentions=NO_PING)
+            embed, file = page(spin, "gif", C_MAIN)
+            msg = await m.channel.send(embed=embed, file=file, allowed_mentions=NO_PING)
+            # chờ quay đủ một vòng (cộng thời gian tải ảnh) rồi thay bằng ảnh kết quả
+            reels = len(rows[0]) - len(fixed)
+            await asyncio.sleep(reels * 7 * SPIN_MS / 1000 + 1.0)
+            embed, file = page(final, "png", color)
+            try:
+                return await msg.edit(embed=embed, attachments=[file])
+            except discord.HTTPException:
+                embed, file = page(final, "png", color)
+                return await m.channel.send(embed=embed, file=file, allowed_mentions=NO_PING)
         except Exception:
             log.exception("Could not render PAC game image")
             text = " ".join(rows[0]) + f"\n**{verdict}**\n{left}  {right}"

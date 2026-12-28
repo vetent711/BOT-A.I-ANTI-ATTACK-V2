@@ -46,7 +46,7 @@ GLOBAL_WHITELIST_IDS = {
     if x.strip().isdigit()
 }
 
-# Chỉ ban khi có 5 tin giống nhau từ 65% trong 5 giây.
+# Phát hiện spam khi có 5 tin giống nhau từ 65% trong 5 giây (người: timeout, bot: ban).
 SPAM_SIMILARITY_THRESHOLD = min(1.0, max(0.50, float(os.getenv("SPAM_SIMILARITY_THRESHOLD", "0.65"))))
 SIMILAR_SPAM_COUNT = int(os.getenv("SIMILAR_SPAM_COUNT", "5"))
 SIMILAR_SPAM_WINDOW = float(os.getenv("SIMILAR_SPAM_WINDOW", "5"))
@@ -55,6 +55,24 @@ PURGE_LIMIT_PER_CHANNEL = int(os.getenv("PURGE_LIMIT_PER_CHANNEL", "500"))
 
 RAID_JOIN_LIMIT = 5
 RAID_TIME_WINDOW = 10.0
+# Khi có đợt join dồn dập: chỉ ban bot lạ, không ban người.
+MASS_MENTION_LIMIT = 5
+
+# Hình phạt cho người dùng thường (không ban).
+SPAM_TIMEOUT = timedelta(minutes=10)
+MASS_MENTION_TIMEOUT = timedelta(minutes=10)
+LAG_TEXT_TIMEOUT = timedelta(minutes=30)
+
+# Lệnh tương tác: không bao giờ bị tính là spam, chỉ có cooldown chung 30 giây.
+FUN_ACTIONS = frozenset({
+    "hug","cuddle","kiss","pat","slap","punch","poke","lick","bite","tickle",
+    "highfive","wave","dance","blush","cry","smile","pout","sleepy","shrug",
+    "wag","stare","boop","hold","handholding","insult","nom","greet","happy",
+    "thumbsup","thinking","triggered","lewd","smug","grin","deredere","thonking",
+    "scoff","teehee","thumbs",
+})
+SOCIAL_COMMANDS = FUN_ACTIONS | {"pray", "curse", "cookie", "ship"}
+SOCIAL_COOLDOWN = 30
 
 # Bảo vệ trước app-command/bot ngoài server và webhook flood.
 EXTERNAL_BOT_BURST_COUNT = int(os.getenv("EXTERNAL_BOT_BURST_COUNT", "8"))
@@ -185,6 +203,15 @@ CREATE TABLE IF NOT EXISTS lockdown_backup (
     PRIMARY KEY (guild_id, channel_id)
 )
 """)
+db.execute("""
+CREATE TABLE IF NOT EXISTS bot_whitelist (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    added_by INTEGER NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (guild_id, user_id)
+)
+""")
 columns = {
     row[1] for row in db.execute("PRAGMA table_info(lockdown_backup)").fetchall()
 }
@@ -221,6 +248,33 @@ def get_blacklist(guild_id: int):
         (guild_id,)
     ).fetchall()
 
+def add_whitelist(guild_id: int, user_id: int, added_by: int):
+    db.execute(
+        "INSERT OR REPLACE INTO bot_whitelist VALUES (?, ?, ?, ?)",
+        (guild_id, user_id, added_by, time.time())
+    )
+    db.commit()
+
+def remove_whitelist(guild_id: int, user_id: int) -> bool:
+    cur = db.execute(
+        "DELETE FROM bot_whitelist WHERE guild_id = ? AND user_id = ?",
+        (guild_id, user_id)
+    )
+    db.commit()
+    return cur.rowcount > 0
+
+def is_whitelisted(guild_id: int, user_id: int) -> bool:
+    return db.execute(
+        "SELECT 1 FROM bot_whitelist WHERE guild_id = ? AND user_id = ?",
+        (guild_id, user_id)
+    ).fetchone() is not None
+
+def get_whitelist(guild_id: int):
+    return db.execute(
+        "SELECT user_id, added_by, created_at FROM bot_whitelist WHERE guild_id = ? ORDER BY created_at",
+        (guild_id,)
+    ).fetchall()
+
 # ---------- DISCORD BOT ----------
 intents = discord.Intents.default()
 intents.guilds = True
@@ -240,8 +294,8 @@ role_create_tracker = defaultdict(deque)
 join_tracker = defaultdict(deque)
 game_tracker = defaultdict(deque)
 action_locks = set()
-defend_active = set()
-raid_active = set()
+recent_bans = {}
+recent_timeouts = {}
 slash_commands_synced = False
 BOT_STARTED_AT = time.time()
 security_events = deque(maxlen=100)
@@ -265,31 +319,67 @@ def calculate_similarity(a: str, b: str) -> float:
         return 0.0
     return SequenceMatcher(None, a, b).ratio()
 
-async def is_ai_message(message: discord.Message) -> bool:
-    """Nhận diện hội thoại AI; fetch reply gốc khi không còn trong cache."""
-    content = (message.content or "").strip()
-    lowered = content.lower()
-    head = lowered.split(maxsplit=1)[0] if lowered else ""
-    if head in ("pac", "paccon", "xuanpac") or content.startswith("!"):
-        return False
-    if "vetent" in lowered:
-        return True
-    if bot.user is None:
-        return False
-    if bot.user in message.mentions:
-        return True
-    ref = message.reference
-    if not ref or not ref.message_id:
-        return False
+async def resolve_message_reference(message: discord.Message):
+    """Resolve tin được reply; chỉ tin nhắn đã xác minh mới được dùng làm ngữ cảnh."""
+    ref = getattr(message, "reference", None)
+    if not ref or not getattr(ref, "message_id", None):
+        return None
+
     original = getattr(ref, "cached_message", None) or getattr(ref, "resolved", None)
     if isinstance(original, discord.Message):
-        return original.author.id == bot.user.id
+        return original
+
     try:
-        original = await asyncio.wait_for(message.channel.fetch_message(ref.message_id), timeout=3.0)
-        return original.author.id == bot.user.id
+        return await asyncio.wait_for(
+            message.channel.fetch_message(ref.message_id), timeout=3.0
+        )
     except (discord.NotFound, discord.Forbidden, discord.HTTPException, asyncio.TimeoutError):
-        # Không kết luận đây là reply bot nếu không thể xác minh.
+        # Không suy đoán tác giả khi message gốc không còn truy cập được.
+        return None
+
+
+async def is_ai_message(message: discord.Message, referenced_message=None) -> bool:
+    """AI chỉ được gọi bởi tên VETENT, mention bot thật hoặc reply tin của bot."""
+    # Không để bot khác / webhook giả mạo tên VETENT kích hoạt AI.
+    if getattr(message.author, "bot", False) or getattr(message, "webhook_id", None):
         return False
+
+    content = (message.content or "").strip()
+    lowered = content.casefold()
+    head = lowered.split(maxsplit=1)[0] if lowered else ""
+
+    # Không để câu chat vô tình gọi AI khi đang dùng PAC hoặc command prefix.
+    if head in ("pac", "paccon", "xuanpac") or content.startswith("!"):
+        return False
+
+    # Gọi bằng tên, không phân biệt chữ hoa/chữ thường.
+    if re.search(r"\bvetent\b", lowered):
+        return True
+
+    if bot.user is None:
+        return False
+
+    # raw_mentions vẫn xác định đúng ID bot khi Discord không resolve đủ cache mention.
+    raw_mentions = getattr(message, "raw_mentions", ()) or ()
+    if bot.user.id in raw_mentions or any(
+        getattr(user, "id", None) == bot.user.id
+        for user in (getattr(message, "mentions", ()) or ())
+    ):
+        return True
+
+    original = referenced_message
+    if original is None:
+        original = await resolve_message_reference(message)
+    if original is not None:
+        # Tái sử dụng kết quả đã fetch trong listener AI, tránh gọi Discord API hai lần.
+        try:
+            message._vetent_resolved_reference = original
+        except AttributeError:
+            pass
+    return bool(
+        original is not None
+        and getattr(getattr(original, "author", None), "id", None) == bot.user.id
+    )
 
 def is_protected_identity(guild: discord.Guild, user_id: int) -> bool:
     """Protect server owner, configured whitelist and the explicitly named bot owner."""
@@ -297,44 +387,65 @@ def is_protected_identity(guild: discord.Guild, user_id: int) -> bool:
         return True
     if AI_OWNER_ID and user_id == AI_OWNER_ID:
         return True
-    # Username is a fallback only; set AI_OWNER_ID in Render for permanent protection.
+    if AI_OWNER_ID:
+        return False
+    # Chỉ so username (duy nhất trên Discord), không so biệt danh vì ai cũng đổi được.
     member = guild.get_member(user_id)
-    return bool(member and (member.name.casefold() == AI_OWNER_USERNAME.casefold() or member.display_name.casefold() == AI_OWNER_USERNAME.casefold()))
+    return bool(member and AI_OWNER_USERNAME and member.name.casefold() == AI_OWNER_USERNAME)
 
 async def is_protected_bot_target(guild: discord.Guild, user: discord.abc.User) -> bool:
     # Chỉ bảo vệ chính con bot này và danh sách trắng toàn cục.
     # Mọi bot lạ khác (kể cả có managed role) đều bị ban vĩnh viễn nếu spam/raid.
     return user.id == getattr(bot.user, "id", None) or user.id in GLOBAL_WHITELIST_IDS
 
-def has_required_management_role(member: discord.Member, action: str) -> bool:
-    for role in member.roles:
-        perms = role.permissions
-        if perms.administrator:
-            return True
-        if action == "channel_delete" and perms.manage_channels:
-            return True
-        if action == "role_delete" and perms.manage_roles:
-            return True
-    return False
+def has_management_permission(member: discord.Member, channel=None) -> bool:
+    """Có quyền quản lý server/kênh/role (cấp theo role hoặc riêng cho kênh đó) thì được xóa."""
+    def allowed(perms):
+        return perms.administrator or perms.manage_guild or perms.manage_channels or perms.manage_roles
+    if allowed(member.guild_permissions):
+        return True
+    return channel is not None and allowed(channel.permissions_for(member))
 
-async def notify_owner(guild: discord.Guild, user: discord.abc.User, reason: str):
+async def notify_owner(guild: discord.Guild, user: discord.abc.User, reason: str, banned: bool = True,
+                       outcome: str = None):
+    """Báo cho chủ server và chủ bot."""
+    recipients = {}
     try:
         owner = guild.owner or await bot.fetch_user(guild.owner_id)
         if owner:
-            embed = discord.Embed(
-                title="VETENT JR V10 | SECURITY BAN",
-                description=(
-                    f"**Đối tượng:** {user} (`{user.id}`)\n"
-                    f"**Hình phạt:** BAN VĨNH VIỄN + BLACKLIST\n"
-                    f"**Lý do:** {reason}\n"
-                    f"**Server:** {guild.name}\n"
-                    f"**Thời gian:** <t:{int(time.time())}:F>"
-                ),
-                color=discord.Color.red()
-            )
-            await owner.send(embed=embed)
-    except Exception:
-        log.exception("Could not notify server owner in guild %s", guild.id)
+            recipients[owner.id] = owner
+    except discord.HTTPException:
+        log.warning("Could not fetch server owner of guild %s", guild.id)
+    try:
+        bot_owner = None
+        if AI_OWNER_ID:
+            bot_owner = bot.get_user(AI_OWNER_ID) or await bot.fetch_user(AI_OWNER_ID)
+        elif AI_OWNER_USERNAME:
+            bot_owner = discord.utils.find(lambda u: u.name.casefold() == AI_OWNER_USERNAME, bot.users)
+        if bot_owner:
+            recipients[bot_owner.id] = bot_owner
+    except discord.HTTPException:
+        log.warning("Could not fetch bot owner")
+
+    punishment = "BAN VĨNH VIỄN + BLACKLIST" if banned else "BAN THẤT BẠI (kiểm tra quyền/thứ bậc role của bot)"
+    if outcome:
+        punishment = outcome
+    embed = discord.Embed(
+        title="VETENT JR | SECURITY ALERT" if outcome else "VETENT JR | SECURITY BAN",
+        description=(
+            f"**Đối tượng:** {user} (`{user.id}`)\n"
+            f"**Kết quả:** {punishment}\n"
+            f"**Lý do:** {reason}\n"
+            f"**Server:** {guild.name}\n"
+            f"**Thời gian:** <t:{int(time.time())}:F>"
+        ),
+        color=discord.Color.red()
+    )
+    for recipient in recipients.values():
+        try:
+            await recipient.send(embed=embed)
+        except Exception:
+            log.warning("Could not DM %s about a ban in guild %s", recipient.id, guild.id)
 
 async def permanent_ban(
     guild: discord.Guild,
@@ -345,9 +456,7 @@ async def permanent_ban(
 ):
     if user is None or bot.user is None:
         return
-    if (user.id == bot.user.id or
-            getattr(user, "name", "").casefold() == AI_OWNER_USERNAME.casefold() or
-            is_protected_identity(guild, user.id)):
+    if user.id == bot.user.id or is_protected_identity(guild, user.id):
         log.warning("Protected identity was not banned: %s (%s)", user, user.id)
         return
 
@@ -355,12 +464,18 @@ async def permanent_ban(
         return
 
     lock_key = (guild.id, user.id)
+    # Tin spam còn xếp hàng không được tạo thêm một đợt ban/thông báo nữa.
+    if time.time() - recent_bans.get(lock_key, 0) < 30:
+        if spam_message_refs:
+            asyncio.create_task(purge_exact_messages(guild, spam_message_refs))
+        return
     if lock_key in action_locks:
         return
     action_locks.add(lock_key)
 
     try:
         add_blacklist(guild.id, user.id, reason)
+        remove_whitelist(guild.id, user.id)
 
         try:
             await guild.ban(
@@ -368,6 +483,8 @@ async def permanent_ban(
                 reason=f"[VETENT JR V10 - PERMANENT] {reason}",
                 delete_message_seconds=0
             )
+            recent_bans[lock_key] = time.time()
+            record_security_event(guild, "BAN", f"{user} ({user.id}) - {reason}")
             log.warning(
                 "[%s] PERMANENT BAN: %s (%s) | %s",
                 guild.name, user, user.id, reason
@@ -379,9 +496,14 @@ async def permanent_ban(
                 "Missing Ban Members permission or bot role is too low in %s",
                 guild.name
             )
+            recent_bans[lock_key] = time.time()
+            record_security_event(guild, "BAN-FAILED", f"{user} ({user.id}) - {reason}")
+            await notify_owner(guild, user, reason, banned=False)
             return
         except discord.HTTPException:
             log.exception("Discord API ban failed in guild %s", guild.id)
+            record_security_event(guild, "BAN-FAILED", f"{user} ({user.id}) - {reason}")
+            await notify_owner(guild, user, reason, banned=False)
             return
 
         if spam_message_refs:
@@ -393,6 +515,44 @@ async def permanent_ban(
         await notify_owner(guild, user, reason)
     finally:
         action_locks.discard(lock_key)
+
+def is_trusted_bot_message(message: discord.Message) -> bool:
+    """Tin từ bot/app/webhook nằm trong whitelist: bỏ qua anti-spam/burst (KHÔNG bỏ qua anti-nuke)."""
+    if not (message.author.bot or message.webhook_id):
+        return False
+    guild_id = message.guild.id
+    ids = {message.author.id, getattr(message, "application_id", None)}
+    if message.webhook_id:
+        row = db.execute("SELECT creator_id FROM webhook_owners WHERE guild_id=? AND webhook_id=?",
+                         (guild_id, message.webhook_id)).fetchone()
+        if row:
+            ids.add(row[0])
+    return any(i and is_whitelisted(guild_id, i) for i in ids)
+
+async def timeout_offender(guild: discord.Guild, user: discord.abc.User,
+                           duration: timedelta, reason: str) -> bool:
+    """Timeout người dùng thường. Không bao giờ ban."""
+    if user.id == getattr(bot.user, "id", None) or is_protected_identity(guild, user.id):
+        return False
+    minutes = int(duration.total_seconds() // 60)
+    try:
+        member = guild.get_member(user.id) or await guild.fetch_member(user.id)
+        current = member.timed_out_until
+        # Không rút ngắn một timeout dài hơn đang có.
+        if current is None or current < discord.utils.utcnow() + duration:
+            await member.timeout(duration, reason=f"[VETENT JR] {reason}")
+    except discord.NotFound:
+        return False
+    except (discord.Forbidden, discord.HTTPException):
+        log.exception("Could not timeout %s in guild %s", user.id, guild.id)
+        record_security_event(guild, "TIMEOUT-FAILED", f"{user} ({user.id}) - {reason}")
+        await notify_owner(guild, user, reason,
+                           outcome="TIMEOUT THẤT BẠI (kiểm tra quyền Moderate Members / thứ bậc role)")
+        return False
+    recent_timeouts[(guild.id, user.id)] = time.time()
+    record_security_event(guild, "TIMEOUT", f"{user} ({user.id}) {minutes} phút - {reason}")
+    await notify_owner(guild, user, reason, outcome=f"TIMEOUT {minutes} PHÚT")
+    return True
 
 async def purge_exact_messages(guild: discord.Guild, message_refs: list):
     deleted = 0
@@ -469,48 +629,73 @@ async def purge_matching_spam_messages(
     )
 
 # ---------- SERVER DEFEND / LOCKDOWN ----------
+LOCKED_PERMISSIONS = tuple(name for name in (
+    "send_messages", "send_messages_in_threads", "create_public_threads",
+    "create_private_threads", "add_reactions", "connect", "speak", "request_to_speak",
+    "send_voice_messages", "send_polls", "create_polls", "use_application_commands",
+    "use_external_apps",
+) if hasattr(discord.PermissionOverwrite, name))
+
+db.execute("""
+CREATE TABLE IF NOT EXISTS lockdown_overwrites (
+    guild_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    target_id INTEGER NOT NULL,
+    existed INTEGER NOT NULL,
+    allow_value TEXT NOT NULL,
+    deny_value TEXT NOT NULL,
+    PRIMARY KEY (guild_id, channel_id, target_id)
+)
+""")
+db.commit()
+
+def is_defend_active(guild_id: int) -> bool:
+    return db.execute("SELECT 1 FROM lockdown_overwrites WHERE guild_id=? LIMIT 1", (guild_id,)).fetchone() is not None
+
+def backup_overwrite(guild, channel, target):
+    current = channel.overwrites_for(target)
+    allow, deny = current.pair()
+    db.execute(
+        "INSERT OR IGNORE INTO lockdown_overwrites VALUES (?,?,?,?,?,?)",
+        (guild.id, channel.id, target.id, int(target in channel.overwrites),
+         str(allow.value), str(deny.value)),
+    )
+    db.commit()
+    return current
+
+async def lock_channel(guild: discord.Guild, channel, reason: str):
+    """Khóa một kênh cho @everyone và mọi role/thành viên đang được allow riêng."""
+    me = guild.me
+    # Bot phải tự giữ quyền trước, nếu không sẽ tự khóa chính mình và không mở lại được.
+    if me is not None and not me.guild_permissions.administrator:
+        mine = backup_overwrite(guild, channel, me)
+        for name in ("view_channel", "send_messages", "connect"):
+            setattr(mine, name, True)
+        await channel.set_permissions(me, overwrite=mine, reason=reason)
+
+    targets = [guild.default_role]
+    for target, overwrite in list(channel.overwrites.items()):
+        if target == guild.default_role or target.id == getattr(me, "id", None):
+            continue
+        if me is not None and target == me.top_role:
+            continue
+        if not hasattr(target, "mention"):  # đối tượng không còn trong cache
+            continue
+        if any(getattr(overwrite, name) for name in LOCKED_PERMISSIONS):
+            targets.append(target)
+
+    for target in targets:
+        overwrite = backup_overwrite(guild, channel, target)
+        for name in LOCKED_PERMISSIONS:
+            setattr(overwrite, name, False)
+        await channel.set_permissions(target, overwrite=overwrite, reason=reason)
+
 async def activate_defend(guild: discord.Guild, reason: str = "Manual /deffend"):
     changed = 0
     failed = 0
-    defend_active.add(guild.id)
-
-    channels = []
-    for channel in guild.channels:
-        if isinstance(channel, (discord.TextChannel, discord.ForumChannel)):
-            channels.append(channel)
-
-    for channel in channels:
+    for channel in list(guild.channels):
         try:
-            overwrite = channel.overwrites_for(guild.default_role)
-
-            existing = db.execute(
-                "SELECT 1 FROM lockdown_backup WHERE guild_id = ? AND channel_id = ?",
-                (guild.id, channel.id)
-            ).fetchone()
-
-            if existing is None:
-                old_send = overwrite.send_messages
-                old_threads = overwrite.send_messages_in_threads
-                db.execute(
-                    """INSERT INTO lockdown_backup
-                       (guild_id, channel_id, send_messages, send_messages_in_threads)
-                       VALUES (?, ?, ?, ?)""",
-                    (
-                        guild.id,
-                        channel.id,
-                        None if old_send is None else int(old_send),
-                        None if old_threads is None else int(old_threads)
-                    )
-                )
-
-            overwrite.send_messages = False
-            overwrite.send_messages_in_threads = False
-
-            await channel.set_permissions(
-                guild.default_role,
-                overwrite=overwrite,
-                reason=f"VETENT JR DEFEND: {reason}"
-            )
+            await lock_channel(guild, channel, f"VETENT JR DEFEND: {reason}")
             changed += 1
         except discord.Forbidden:
             failed += 1
@@ -519,12 +704,17 @@ async def activate_defend(guild: discord.Guild, reason: str = "Manual /deffend")
             failed += 1
             log.exception("Defend lockdown failed for channel %s", channel.id)
 
-    db.commit()
-    log.warning(
-        "DEFEND LOCKDOWN in %s: %d locked, %d failed. Reason: %s",
-        guild.name, changed, failed, reason
-    )
+    record_security_event(guild, "DEFEND", f"{changed} kênh đã khóa, {failed} lỗi. {reason}")
     return changed, failed
+
+@bot.event
+async def on_guild_channel_create(channel):
+    # Kênh tạo ra trong lúc đang phòng thủ cũng bị khóa.
+    if is_defend_active(channel.guild.id):
+        try:
+            await lock_channel(channel.guild, channel, "VETENT JR DEFEND: kênh mới")
+        except (discord.Forbidden, discord.HTTPException):
+            log.warning("Could not lock new channel %s", channel.id)
 
 # ---------- BLACKLIST ENFORCEMENT ----------
 @bot.event
@@ -538,11 +728,32 @@ async def on_member_join(member: discord.Member):
                 delete_message_seconds=0
             )
             log.warning("Re-banned blacklisted account %s in %s", member.id, guild.id)
+            record_security_event(guild, "REBAN", f"{member} ({member.id}) - blacklist vào lại")
+            await notify_owner(guild, member, "ID trong blacklist cố vào lại")
         except discord.Forbidden:
             log.error("Cannot re-ban blacklisted account in guild %s", guild.id)
         except discord.HTTPException:
             log.exception("Re-ban failed")
         return
+
+    now = time.time()
+    arrivals = join_tracker[guild.id]
+    arrivals.append((now, member.id))
+    while arrivals and now - arrivals[0][0] > RAID_TIME_WINDOW:
+        arrivals.popleft()
+
+    if len(arrivals) >= RAID_JOIN_LIMIT:
+        current_is_raider = False
+        for _, joined_user_id in list(arrivals):
+            joined = member if joined_user_id == member.id else guild.get_member(joined_user_id)
+            if joined is None or joined.id == bot.user.id:
+                continue
+            if joined.bot and not is_whitelisted(guild.id, joined.id):
+                if joined.id == member.id:
+                    current_is_raider = True
+                await permanent_ban(guild, joined, "ANTI-RAID: bot vào trong đợt join dồn dập")
+        if current_is_raider:
+            return
 
     # Welcome automation for THE LIEMS NIGHT MARE; IDs are only configured for that server.
     welcome_role = guild.get_role(1582792468607402085)
@@ -565,61 +776,6 @@ async def on_member_join(member: discord.Member):
     else:
         log.debug("Welcome channel %s not configured in guild %s", 1582803167198973972, guild.id)
 
-    now = time.time()
-    arrivals = join_tracker[guild.id]
-    arrivals.append((now, member.id))
-    while arrivals and now - arrivals[0][0] > RAID_TIME_WINDOW:
-        arrivals.popleft()
-
-    raid_triggered_now = (
-        len(arrivals) >= RAID_JOIN_LIMIT and guild.id not in raid_active
-    )
-
-    if raid_triggered_now:
-        raid_active.add(guild.id)
-        raid_key = (guild.id, "raid_detection")
-        if raid_key not in action_locks:
-            action_locks.add(raid_key)
-            try:
-                for _, joined_user_id in list(arrivals):
-                    joined_member = guild.get_member(joined_user_id)
-                    if (
-                        joined_member is not None
-                        and joined_member.bot
-                        and joined_member.id != bot.user.id
-                    ):
-                        await permanent_ban(
-                            guild,
-                            joined_member,
-                            "ANTI-BOT-RAID: bot joined during detected raid burst"
-                        )
-
-                try:
-                    owner = guild.owner or await bot.fetch_user(guild.owner_id)
-                    if owner:
-                        await owner.send(
-                            f"🛡️ **VETENT JR V10:** Phát hiện dấu hiệu RAID tại **{guild.name}**. "
-                            "Bot không tự khóa kênh; các bot lạ tham gia trong đợt raid đã bị ban vĩnh viễn. "
-                            "Quản trị viên có thể dùng `/deffend` để khóa toàn bộ kênh chat."
-                        )
-                except discord.HTTPException:
-                    log.exception("Could not notify owner about raid detection")
-            finally:
-                action_locks.discard(raid_key)
-
-    if (
-        member.bot
-        and member.id != bot.user.id
-        and guild.id in raid_active
-        and not is_blacklisted(guild.id, member.id)
-    ):
-        await permanent_ban(
-            guild,
-            member,
-            "ANTI-BOT-RAID: bot joined during active raid detection"
-        )
-        return
-
 @bot.event
 async def on_member_unban(guild: discord.Guild, user: discord.User):
     if not is_blacklisted(guild.id, user.id):
@@ -633,6 +789,8 @@ async def on_member_unban(guild: discord.Guild, user: discord.User):
             delete_message_seconds=0
         )
         log.warning("Automatically re-banned %s in %s", user.id, guild.id)
+        record_security_event(guild, "REBAN", f"{user} ({user.id}) - blacklist bị unban")
+        await notify_owner(guild, user, "ID trong blacklist bị unban, đã ban lại")
     except discord.Forbidden:
         log.error("Cannot auto-reban %s in %s", user.id, guild.id)
     except discord.HTTPException:
@@ -669,7 +827,7 @@ async def inspect_destructive_action(
     action: discord.AuditLogAction,
     target_id: int,
     action_name: str,
-    permission_key: str
+    channel=None
 ):
     actor = await get_matching_audit_actor(guild, action, target_id)
     if actor is None:
@@ -694,7 +852,7 @@ async def inspect_destructive_action(
         log.exception("Could not fetch audit actor %s", actor.id)
         return
 
-    if not has_required_management_role(member, permission_key):
+    if not has_management_permission(member, channel):
         await permanent_ban(
             guild,
             actor,
@@ -713,7 +871,7 @@ async def on_guild_channel_delete(channel: discord.abc.GuildChannel):
         discord.AuditLogAction.channel_delete,
         channel.id,
         "XÓA KÊNH",
-        "channel_delete"
+        channel
     )
 
 @bot.event
@@ -722,8 +880,7 @@ async def on_guild_role_delete(role: discord.Role):
         role.guild,
         discord.AuditLogAction.role_delete,
         role.id,
-        "XÓA ROLE",
-        "role_delete"
+        "XÓA ROLE"
     )
 
 # ---------- ADVANCED WEBHOOK / ROLE / EXTERNAL APP DEFENSE ----------
@@ -785,7 +942,7 @@ async def on_webhooks_update(channel):
             member = guild.get_member(actor.id) or await guild.fetch_member(actor.id)
         except (discord.NotFound, discord.HTTPException):
             member = None
-        if member is None or not member.guild_permissions.manage_webhooks:
+        if member is None or not (has_management_permission(member) or channel.permissions_for(member).manage_webhooks):
             webhook_id = getattr(getattr(entry, "target", None), "id", None)
             if webhook_id:
                 await remove_webhook(guild, webhook_id, f"VETENT JR: {label} trái phép")
@@ -806,7 +963,7 @@ async def on_guild_role_create(role):
         member = guild.get_member(actor.id) or await guild.fetch_member(actor.id)
     except (discord.NotFound, discord.HTTPException):
         member = None
-    if member is None or not member.guild_permissions.manage_roles:
+    if member is None or not (member.guild_permissions.manage_roles or member.guild_permissions.administrator):
         try:
             await role.delete(reason="VETENT JR: tạo role trái phép")
         except (discord.Forbidden, discord.HTTPException):
@@ -852,8 +1009,6 @@ async def on_guild_role_update(before, after):
         guild, discord.AuditLogAction.role_update, after.id, max_age=20
     )
     if actor is None or actor.id == getattr(bot.user, "id", None):
-        return
-    if getattr(actor, "name", "").casefold() == AI_OWNER_USERNAME.casefold():
         return
     if is_protected_identity(guild, actor.id):
         return
@@ -920,21 +1075,21 @@ async def handle_external_app_output(message):
     caller = getattr(metadata, "user", None) if metadata else None
     if caller and not caller.bot and not is_protected_identity(guild, caller.id):
         caller_events = external_command_user_tracker[(guild.id, caller.id)]
-        caller_events.append(now)
-        while caller_events and now - caller_events[0] > EXTERNAL_BOT_BURST_WINDOW:
+        caller_events.append((now, message.channel.id, message.id))
+        while caller_events and now - caller_events[0][0] > EXTERNAL_BOT_BURST_WINDOW:
             caller_events.popleft()
         if len(caller_events) >= EXTERNAL_BOT_BURST_COUNT:
             record_security_event(guild, "EXTERNAL-APP-RAID", f"{caller} ({caller.id}) kích hoạt app-command burst")
-            refs = [(message.channel.id, message.id)]
-            await permanent_ban(
-                guild, caller,
-                "ANTI-EXTERNAL-APP-RAID: liên tục kích hoạt app command tạo spam/raid",
-                spam_message_refs=refs
-            )
+            refs = [(channel_id, message_id) for _, channel_id, message_id in caller_events]
             caller_events.clear()
+            await purge_exact_messages(guild, refs)
+            await timeout_offender(
+                guild, caller, SPAM_TIMEOUT,
+                "ANTI-EXTERNAL-APP-RAID: liên tục kích hoạt app command tạo spam/raid"
+            )
             return True
 
-    if len(events) >= threshold or message.mention_everyone or len(message.mentions) >= 5:
+    if len(events) >= threshold:
         record_security_event(guild, "WEBHOOK-SPAM" if is_webhook else "EXTERNAL-BOT-SPAM",
                               f"source={message.webhook_id or message.author.id}, messages={len(events)}")
         refs = [(channel_id, message_id) for _, message_id, channel_id in list(events)]
@@ -977,6 +1132,9 @@ async def on_message(message: discord.Message):
     author = message.author
     content = (message.content or "").strip()
 
+    if is_trusted_bot_message(message):
+        return
+
     if await handle_external_app_output(message):
         return
 
@@ -985,23 +1143,33 @@ async def on_message(message: discord.Message):
             await bot.process_commands(message)
         return
 
-    # Xóa ngay tin nhắn tag hàng loạt nhưng KHÔNG return sớm,
-    # để tiếp tục cộng dồn vào bộ đếm spam và ban vĩnh viễn bot/người vi phạm.
-    is_mass_mention = message.mention_everyone or len(message.mentions) >= 5
-    if is_mass_mention:
+    # Tin còn xếp hàng ngay sau khi vừa bị timeout: xóa luôn.
+    if not author.bot and time.time() - recent_timeouts.get((guild.id, author.id), 0) < 10:
         try:
             await message.delete()
-        except discord.Forbidden:
-            log.warning("Cannot delete mass-mention message %s", message.id)
-        except discord.HTTPException:
-            log.exception("Could not delete mass-mention message %s", message.id)
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+        return
 
-    is_lag_text = bool(re.search(r"╳⃟{3,}", content))
+    # Người (không có quyền tag everyone / quản lý tin) tag hàng loạt: xóa tin + timeout.
+    # Bot không bị ban/xóa chỉ vì một lần tag; bot chỉ bị ban khi spam.
+    if not author.bot and (message.mention_everyone
+                           or len(message.mentions) + len(message.role_mentions) >= MASS_MENTION_LIMIT):
+        perms = message.channel.permissions_for(author)
+        if not (perms.mention_everyone or perms.manage_messages):
+            await purge_exact_messages(guild, [(message.channel.id, message.id)])
+            await timeout_offender(guild, author, MASS_MENTION_TIMEOUT, "ANTI-RAID: tag hàng loạt")
+            return
+
+    is_lag_text = bool(re.search(r"(?:╳⃟){3,}|╳⃟{3,}", content))
     if is_lag_text:
         try:
             await message.delete()
         except (discord.Forbidden, discord.HTTPException):
             pass
+        if not author.bot:
+            await timeout_offender(guild, author, LAG_TEXT_TIMEOUT, "Gửi ký tự gây lag")
+            return
         await permanent_ban(
             guild, author,
             "Gửi ký tự gây lag",
@@ -1020,7 +1188,23 @@ async def on_message(message: discord.Message):
                    "guild", "boss", "raid", "dungeon", "pvp", "craft", "event", "dailyshop",
                    "dailybuy", "pray", "curse", "drake", "isthisa", "distractedbf", "spongebobchicken",
                    "mine", "cf", "donate", "out", "daily", "hl", "bj", "streamer", "divorce", "help",
-                   "give", "fun_action"}
+                   "give"}
+    # Lệnh tương tác (pac hug @ai, ...) không bao giờ bị ban; spam quá thì chỉ xóa tin.
+    if (not author.bot and head == "pac" and 2 <= len(parts_for_check) <= 4 and len(content) <= 120
+            and parts_for_check[1].lower() in SOCIAL_COMMANDS
+            and all(re.fullmatch(r"<@!?\d+>", p) for p in parts_for_check[2:])):
+        sent = game_tracker[(guild.id, author.id)]
+        now = time.time()
+        sent.append(now)
+        while sent and now - sent[0] > 8:
+            sent.popleft()
+        if len(sent) > 5:
+            try:
+                await message.delete()
+            except (discord.Forbidden, discord.HTTPException):
+                pass
+        return
+
     pac_cog = bot.get_cog("Pac")
     pac_methods = {name[2:] for name in dir(pac_cog) if name.startswith("c_")} if pac_cog else set()
     valid_pac = (head == "pac" and (len(parts_for_check) == 1 or
@@ -1028,7 +1212,7 @@ async def on_message(message: discord.Message):
                  parts_for_check[1].lower() in pac_methods))
     valid_pac = valid_pac or (head == "paccon" and len(parts_for_check) >= 2 and parts_for_check[1].lower() == "give")
     valid_pac = valid_pac or (head == "xuanpac" and len(parts_for_check) >= 2 and parts_for_check[1].lower() == "give")
-    if not author.bot and not is_mass_mention and len(content) <= 120 and valid_pac:
+    if not author.bot and len(content) <= 120 and valid_pac:
         sent = game_tracker[(guild.id, author.id)]
         now = time.time()
         sent.append(now)
@@ -1088,20 +1272,17 @@ async def on_message(message: discord.Message):
         )
         history.clear()
 
-        # AI replies and unresolved reply references are never escalated to permanent bans.
-        if not author.bot and not is_mass_mention:
-            ai_message = await is_ai_message(message)
-            unresolved_reply = message.reference is not None and not ai_message
-            if ai_message or unresolved_reply:
-                await purge_exact_messages(guild, refs)
-                return
-
         prefix = "ANTI-BOT-SPAM" if author.bot else "ANTI-SPAM"
+        reason = (f"{prefix}: {len(largest_cluster)} tin nhắn tương tự "
+                  f"trong {SIMILAR_SPAM_WINDOW:g} giây (ngưỡng {SPAM_SIMILARITY_THRESHOLD:.0%})")
+        if not author.bot:
+            await purge_exact_messages(guild, refs)
+            await timeout_offender(guild, author, SPAM_TIMEOUT, reason)
+            return
         await permanent_ban(
             guild,
             author,
-            f"{prefix}: {len(largest_cluster)} tin nhắn tương tự "
-            f"trong {SIMILAR_SPAM_WINDOW:g} giây (ngưỡng {SPAM_SIMILARITY_THRESHOLD:.0%})",
+            reason,
             spam_content=sample if sample else None,
             spam_message_refs=refs
         )
@@ -1110,36 +1291,10 @@ async def on_message(message: discord.Message):
     if not author.bot:
         await bot.process_commands(message)
 
-# ---------- ANTI-INVITE FLOOD (PRESERVED FROM V1) ----------
-invite_tracker = defaultdict(deque)
-
-@bot.event
-async def on_invite_create(invite: discord.Invite):
-    guild = invite.guild
-    if guild is None or invite.inviter is None:
-        return
-    actor = invite.inviter
-    if is_protected_identity(guild, actor.id):
-        return
-
-    now = time.time()
-    key = (guild.id, actor.id)
-    history = invite_tracker[key]
-    history.append(now)
-    while history and now - history[0] > 10.0:
-        history.popleft()
-
-    if len(history) >= 3:
-        history.clear()
-        log.warning(
-            "Invite creation burst observed (no ban): guild=%s actor=%s",
-            guild.id, actor.id
-        )
-
 # ---------- MANUAL LOCKDOWN: SLASH COMMANDS ----------
 @bot.tree.command(
     name="deffend",
-    description="Khóa các phòng chat để bảo vệ server khi bị RAID."
+    description="Khóa TOÀN BỘ kênh chat, voice, thread để bảo vệ server khi bị RAID."
 )
 @app_commands.guild_only()
 @app_commands.default_permissions(administrator=True)
@@ -1164,9 +1319,9 @@ async def deffend(interaction: discord.Interaction):
         reason=f"/deffend by {interaction.user}"
     )
     await interaction.followup.send(
-        f"🛡️ **DEFEND đã kích hoạt.** Đã khóa {changed} phòng chat; "
-        f"{failed} phòng gặp lỗi quyền. Người dùng thường không thể gửi tin "
-        "hoặc tạo bài trong thread. Dùng `/undeffend` để khôi phục quyền cũ.",
+        f"🛡️ **DEFEND đã kích hoạt.** Đã khóa {changed} kênh; "
+        f"{failed} kênh gặp lỗi quyền. Không ai (trừ Administrator) chat, tạo thread, "
+        "vào voice hay dùng app command được. Dùng `/undeffend` để khôi phục quyền cũ.",
         ephemeral=True
     )
 
@@ -1213,16 +1368,42 @@ async def restore_defend(guild: discord.Guild, reason: str = "Manual /undeffend"
         )
     db.commit()
 
-    remaining = db.execute(
-        "SELECT 1 FROM lockdown_backup WHERE guild_id = ? LIMIT 1",
-        (guild.id,)
-    ).fetchone()
+    # Bản sao lưu đầy đủ (mọi role, mọi loại kênh).
+    me_id = getattr(guild.me, "id", None)
+    saved = db.execute(
+        """SELECT channel_id, target_id, existed, allow_value, deny_value
+           FROM lockdown_overwrites WHERE guild_id=?""", (guild.id,)).fetchall()
+    saved.sort(key=lambda row: row[1] == me_id)  # quyền của bot khôi phục sau cùng
+    done_channels, bad_channels = set(), set()
+    for channel_id, target_id, existed, allow_value, deny_value in saved:
+        channel = guild.get_channel(channel_id)
+        target = guild.get_role(target_id) or guild.get_member(target_id)
+        if target is None and target_id == me_id:
+            target = guild.me
+        if channel is not None and target is not None:
+            original = discord.PermissionOverwrite.from_pair(
+                discord.Permissions(int(allow_value)), discord.Permissions(int(deny_value)))
+            current = channel.overwrites_for(target)
+            names = set(LOCKED_PERMISSIONS)
+            if target_id == me_id:
+                names.add("view_channel")
+            for name in names:
+                setattr(current, name, getattr(original, name))
+            try:
+                await channel.set_permissions(
+                    target, overwrite=None if (not existed and current.is_empty()) else current,
+                    reason=f"VETENT JR UNDEFEND: {reason}")
+                done_channels.add(channel_id)
+            except (discord.Forbidden, discord.HTTPException):
+                bad_channels.add(channel_id)
+                log.exception("Undeffend restore failed for channel %s", channel_id)
+                continue
+        # Đã khôi phục, hoặc kênh/role không còn tồn tại: bỏ bản ghi.
+        db.execute("DELETE FROM lockdown_overwrites WHERE guild_id=? AND channel_id=? AND target_id=?",
+                   (guild.id, channel_id, target_id))
+    db.commit()
 
-    if remaining is None:
-        defend_active.discard(guild.id)
-        raid_active.discard(guild.id)
-
-    return restored, failed
+    return restored + len(done_channels - bad_channels), failed + len(bad_channels)
 
 @bot.tree.command(
     name="undeffend",
@@ -1260,108 +1441,133 @@ async def undeffend(interaction: discord.Interaction):
         ephemeral=True
     )
 
-# ---------- SLASH COMMAND: /destroy (TÙY CHỌN MỤC QUÉT & BẢO VỆ TIN GHIM) ----------
-@bot.tree.command(
-    name="destroy",
-    description="Xóa tin spam/trùng lặp giống nhau từ 75% trở lên theo kênh hoặc danh mục."
-)
+# ---------- SLASH COMMAND: /destroy (CHỈ XÓA SPAM, CHỌN ĐƯỢC KÊNH) ----------
+SPAM_REPEAT_COUNT = 3      # cùng một người, >=3 tin giống nhau...
+SPAM_SHORT_COUNT = 5       # (tin rất ngắn như "ok" thì cần 5)
+SPAM_REPEAT_WINDOW = 60.0  # ...trong 60 giây
+SPAM_FLOOD_COUNT = 8       # hoặc >=8 tin bất kỳ
+SPAM_FLOOD_WINDOW = 10.0   # trong 10 giây
+
+def find_spam_messages(messages):
+    """Trả về các tin spam. Chỉ so tin của CÙNG một người, nên nhiều người cùng chào nhau không bị xóa."""
+    by_author = defaultdict(list)
+    spam = {}
+    for msg in messages:
+        text = (msg.content or "").strip()
+        if re.search(r"(?:╳⃟){3,}|╳⃟{3,}", text):
+            spam[msg.id] = msg
+        by_author[msg.author.id].append(msg)
+
+    for items in by_author.values():
+        items.sort(key=lambda m: m.created_at)
+        for i, first in enumerate(items):
+            flood = [m for m in items[i:i + 200]
+                     if (m.created_at - first.created_at).total_seconds() <= SPAM_FLOOD_WINDOW]
+            if len(flood) >= SPAM_FLOOD_COUNT:
+                spam.update((m.id, m) for m in flood)
+            text = (first.content or "").strip()
+            if not text or text.lower().startswith(("pac ", "paccon ", "xuanpac ")):
+                continue
+            similar = [first]
+            for other in items[i + 1:i + 200]:
+                if (other.created_at - first.created_at).total_seconds() > SPAM_REPEAT_WINDOW:
+                    break
+                if calculate_similarity(text, other.content or "") >= DESTROY_SIMILARITY_THRESHOLD:
+                    similar.append(other)
+            if len(similar) >= (SPAM_SHORT_COUNT if len(text) < 4 else SPAM_REPEAT_COUNT):
+                spam.update((m.id, m) for m in similar)
+    return list(spam.values())
+
+DestroyTarget = Optional[Union[
+    discord.TextChannel, discord.Thread, discord.VoiceChannel,
+    discord.ForumChannel, discord.CategoryChannel
+]]
+
+@bot.tree.command(name="destroy", description="Xóa tin spam ở các kênh/danh mục được chọn.")
 @app_commands.describe(
-    target="Chọn kênh hoặc danh mục muốn quét (bỏ trống = quét toàn server, luôn bỏ qua tin đã ghim)"
+    kenh1="Kênh hoặc danh mục cần quét (bỏ trống cả 3 = toàn server)",
+    kenh2="Thêm kênh/danh mục",
+    kenh3="Thêm kênh/danh mục"
 )
 @app_commands.guild_only()
 @app_commands.default_permissions(administrator=True)
 async def destroy_cmd(
     interaction: discord.Interaction,
-    target: Optional[Union[
-        discord.TextChannel, discord.Thread, discord.VoiceChannel,
-        discord.ForumChannel, discord.CategoryChannel
-    ]] = None
+    kenh1: DestroyTarget = None,
+    kenh2: DestroyTarget = None,
+    kenh3: DestroyTarget = None
 ):
     if interaction.guild is None:
-        await interaction.response.send_message(
-            "Lệnh này chỉ dùng được trong server.",
-            ephemeral=True
-        )
+        await interaction.response.send_message("Lệnh này chỉ dùng được trong server.", ephemeral=True)
         return
-
-    if (
-        not isinstance(interaction.user, discord.Member)
-        or not interaction.user.guild_permissions.administrator
-    ):
-        await interaction.response.send_message(
-            "Bạn cần quyền Administrator để dùng lệnh này.",
-            ephemeral=True
-        )
+    if (not isinstance(interaction.user, discord.Member)
+            or not interaction.user.guild_permissions.administrator):
+        await interaction.response.send_message("Bạn cần quyền Administrator để dùng lệnh này.", ephemeral=True)
         return
 
     await interaction.response.defer(ephemeral=True, thinking=True)
+    guild = interaction.guild
+    picked = [c for c in (kenh1, kenh2, kenh3) if c is not None]
+    channels = []
+    for target in picked:
+        if isinstance(target, discord.CategoryChannel):
+            channels.extend(target.channels)
+        else:
+            channels.append(target)
+    if not picked:
+        channels = list(guild.channels) + list(guild.threads)
 
-    if isinstance(target, discord.CategoryChannel):
-        channels = [
-            c for c in target.channels
-            if isinstance(c, (discord.TextChannel, discord.ForumChannel))
-        ]
-        scope_text = f"danh mục **{target.name}**"
-    elif isinstance(target, (discord.TextChannel, discord.Thread, discord.VoiceChannel, discord.ForumChannel)):
-        channels = [target]
-        scope_text = f"kênh {target.mention}"
-    else:
-        channels = list(interaction.guild.text_channels)
-        channels.extend(
-            thread for thread in interaction.guild.threads
-            if thread not in channels
-        )
-        scope_text = "**toàn bộ server**"
-
-    deleted_total = 0
-    failed_channels = 0
-
-    # Kênh forum không có lịch sử riêng: quét các bài viết (thread) đang mở.
+    # Forum không có lịch sử riêng; thread của kênh được chọn cũng được quét.
     expanded = []
     for channel in channels:
-        if isinstance(channel, discord.ForumChannel):
+        if isinstance(channel, (discord.TextChannel, discord.ForumChannel)):
             expanded.extend(channel.threads)
-        else:
+        if isinstance(channel, (discord.TextChannel, discord.Thread, discord.VoiceChannel)):
             expanded.append(channel)
     channels = list(dict.fromkeys(expanded))
 
+    collected, failed_channels = [], 0
     for channel in channels:
         try:
-            seen_samples = []
-            to_delete = []
             async for msg in channel.history(limit=PURGE_LIMIT_PER_CHANNEL):
-                if msg.pinned:
+                if msg.pinned or msg.author.id == bot.user.id or is_protected_identity(guild, msg.author.id):
                     continue
-                txt = (msg.content or "").strip()
-                if len(txt) < 3:
-                    continue
-                if any(calculate_similarity(txt, sample) >= DESTROY_SIMILARITY_THRESHOLD for sample in seen_samples):
-                    to_delete.append(msg)
-                else:
-                    seen_samples.append(txt)
+                collected.append(msg)
+        except (discord.Forbidden, discord.HTTPException):
+            failed_channels += 1
+            log.warning("Failed scanning channel %s", channel.id)
 
-            # Discord chỉ cho xóa hàng loạt tin mới hơn 14 ngày.
-            cutoff = discord.utils.utcnow() - timedelta(days=13, hours=23)
-            new_msgs = [m for m in to_delete if m.created_at > cutoff]
+    spam = await asyncio.to_thread(find_spam_messages, collected)
+    by_channel = defaultdict(list)
+    for msg in spam:
+        by_channel[msg.channel].append(msg)
+
+    deleted_total = 0
+    cutoff = discord.utils.utcnow() - timedelta(days=13, hours=23)
+    for channel, messages in by_channel.items():
+        try:
+            new_msgs = [m for m in messages if m.created_at > cutoff]
             for i in range(0, len(new_msgs), 100):
                 batch = new_msgs[i:i + 100]
                 await channel.delete_messages(batch)
                 deleted_total += len(batch)
                 await asyncio.sleep(0.3)
-            for msg in to_delete:
+            for msg in messages:
                 if msg.created_at <= cutoff:
                     await msg.delete()
                     deleted_total += 1
                     await asyncio.sleep(1.0)
         except (discord.Forbidden, discord.HTTPException):
             failed_channels += 1
-            log.warning("Failed scanning/deleting duplicates in channel %s", channel.id)
+            log.warning("Failed deleting spam in channel %s", channel.id)
 
-    await interaction.followup.send(
-        f"🧹 **DESTROY hoàn tất!** Đã xóa **{deleted_total}** tin nhắn trùng lặp (giống ≥75%) "
-        f"trong {scope_text} (luôn giữ nguyên tin đã ghim; {failed_channels} kênh bỏ qua do thiếu quyền).",
-        ephemeral=True
-    )
+    scope_text = ", ".join(f"**{c.name}**" for c in picked) if picked else "**toàn bộ server**"
+    summary = (f"🧹 **DESTROY hoàn tất!** Đã xóa **{deleted_total}** tin spam trong {scope_text} "
+               f"(giữ nguyên tin ghim; {failed_channels} kênh lỗi quyền).")
+    try:
+        await interaction.followup.send(summary, ephemeral=True)
+    except discord.HTTPException:
+        log.warning("Could not send destroy summary: %s", summary)
 
 # ---------- SLASH COMMAND: /pac ----------
 PAC_MESSAGE = (
@@ -1434,6 +1640,94 @@ async def level_cmd(interaction: discord.Interaction, member: discord.Member = N
     await interaction.response.defer()
     await interaction.followup.send(file=await level_card_file(who))
 
+# ---------- BOT WHITELIST ----------
+async def require_admin(interaction: discord.Interaction) -> bool:
+    if isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator:
+        return True
+    await interaction.response.send_message("Bạn cần quyền Administrator để dùng lệnh này.", ephemeral=True)
+    return False
+
+@bot.tree.command(name="white_list", description="Thêm bot vào danh sách tin tưởng (Admin).")
+@app_commands.rename(target="bot")
+@app_commands.describe(target="Bot cần tin tưởng")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+async def white_list_cmd(interaction: discord.Interaction, target: discord.User):
+    if not await require_admin(interaction):
+        return
+    if not target.bot:
+        await interaction.response.send_message("❌ Chỉ thêm được bot vào whitelist.", ephemeral=True)
+        return
+    if is_blacklisted(interaction.guild.id, target.id):
+        await interaction.response.send_message(
+            f"❌ Bot này đang trong blacklist. Chủ server cần chạy `!unblacklist {target.id}` trước.",
+            ephemeral=True)
+        return
+    add_whitelist(interaction.guild.id, target.id, interaction.user.id)
+    record_security_event(interaction.guild, "WHITELIST-ADD", f"{target} ({target.id}) bởi {interaction.user}")
+    await interaction.response.send_message(f"✅ Đã thêm **{target}** (`{target.id}`) vào whitelist.", ephemeral=True)
+
+@bot.tree.command(name="un_white", description="Xóa bot khỏi danh sách tin tưởng (Admin).")
+@app_commands.rename(target="bot")
+@app_commands.describe(target="Bot cần xóa khỏi whitelist")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+async def un_white_cmd(interaction: discord.Interaction, target: discord.User):
+    if not await require_admin(interaction):
+        return
+    if not remove_whitelist(interaction.guild.id, target.id):
+        await interaction.response.send_message("Bot này không có trong whitelist.", ephemeral=True)
+        return
+    record_security_event(interaction.guild, "WHITELIST-REMOVE", f"{target} ({target.id}) bởi {interaction.user}")
+    await interaction.response.send_message(f"✅ Đã xóa **{target}** (`{target.id}`) khỏi whitelist.", ephemeral=True)
+
+@bot.tree.command(name="check_list", description="Xem bot trong whitelist và blacklist (Admin).")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+async def check_list_cmd(interaction: discord.Interaction):
+    if not await require_admin(interaction):
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    guild_id = interaction.guild.id
+
+    white = [f"• <@{uid}> (`{uid}`) - thêm bởi <@{by}>" for uid, by, _ in get_whitelist(guild_id)]
+
+    # Blacklist chứa cả người lẫn bot nên phải tra từng ID; giới hạn số lần gọi API.
+    black, fetched, unchecked = [], 0, 0
+    for uid, reason, _ in sorted(get_blacklist(guild_id), key=lambda r: r[2], reverse=True):
+        user = bot.get_user(uid)
+        if user is None:
+            if fetched >= 100:
+                unchecked += 1
+                continue
+            fetched += 1
+            try:
+                user = await bot.fetch_user(uid)
+            except discord.NotFound:
+                if "WEBHOOK" in reason:
+                    black.append(f"• `{uid}` (webhook) - {reason[:100]}")
+                continue
+            except discord.HTTPException:
+                unchecked += 1
+                continue
+        if user.bot:
+            black.append(f"• {user} (`{uid}`) - {reason[:100]}")
+
+    text = "\n".join(
+        [f"✅ WHITELIST ({len(white)})", *(white or ["(trống)"]), "",
+         f"📛 BLACKLIST BOT ({len(black)})", *(black or ["(trống)"])]
+    )
+    if unchecked:
+        text += f"\n\n⚠️ {unchecked} ID trong blacklist chưa kiểm tra được."
+    if len(text) <= 1900:
+        await interaction.followup.send(text, ephemeral=True, allowed_mentions=NO_PING_ADMIN)
+    else:
+        await interaction.followup.send(
+            "Danh sách dài, xem file đính kèm.", ephemeral=True,
+            file=discord.File(io.BytesIO(text.encode("utf-8")), filename="check_list.txt"))
+
+NO_PING_ADMIN = discord.AllowedMentions.none()
+
 # ---------- ADMIN COMMANDS ----------
 @bot.command()
 @commands.guild_only()
@@ -1443,14 +1737,15 @@ async def help(ctx: commands.Context):
         description="Anti-Nuke | Anti-Spam | Anti-Bot/App Raid | Anti-Webhook | Admin Grant Monitor | Role Burst Detection | Persistent Blacklist",
         color=discord.Color.blue()
     )
-    embed.add_field(name="/deffend", value="Khóa phòng chat để phòng chống RAID (Admin)", inline=False)
+    embed.add_field(name="/deffend", value="Khóa toàn bộ kênh để chống RAID (Admin)", inline=False)
     embed.add_field(name="/undeffend", value="Khôi phục quyền chat đã lưu trước /deffend (Admin)", inline=False)
     embed.add_field(name="/obito", value="Gửi câu trêu Obito (cooldown 10 giây)", inline=False)
-    embed.add_field(name="/destroy [target]", value="Xóa tin trùng lặp ≥75% ở kênh/danh mục chọn, bỏ trống = toàn server (Admin)", inline=False)
+    embed.add_field(name="/destroy [kenh1] [kenh2] [kenh3]", value="Xóa tin spam ở kênh/danh mục chọn, bỏ trống = toàn server (Admin)", inline=False)
     embed.add_field(name="Bảo mật V12", value="Phát hiện webhook trái phép/spam, cảnh báo cấp Administrator, phát hiện tạo role hàng loạt và theo dõi spam từ bot/app bên ngoài.", inline=False)
     embed.add_field(name="/pac", value="Gửi thông báo role không tag @everyone (Admin)", inline=False)
     embed.add_field(name="!unblacklist <ID>", value="Gỡ blacklist và ban (Chủ server)", inline=False)
     embed.add_field(name="!blacklist", value="Xem số ID đang bị blacklist", inline=False)
+    embed.add_field(name="/white_list, /un_white, /check_list", value="Quản lý bot tin tưởng và xem bot bị blacklist (Admin)", inline=False)
     embed.add_field(name="pac help", value="Xem lệnh game PAC", inline=False)
     embed.add_field(name="PAC V12", value="`pac achievements`, `pac market`, `pac evolve`, `pac skill`, `pac guild`, `pac boss`, `pac dungeon`, `pac pvp`, `pac craft`, `pac dailyshop`, `pac dailybuy`, `pac event`", inline=False)
     embed.add_field(name="Quản trị mới", value="`!botstatus`, `!botstats`, `!logs`, `!userinfo`, `!warn`, `!warnings`, `!timeout`", inline=False)
@@ -1493,7 +1788,7 @@ async def botstats_cmd(ctx: commands.Context):
     embed.add_field(name="PAC listing", value=str(pac_king.execute("SELECT COUNT(*) FROM pac_market").fetchone()[0]), inline=True)
     await ctx.send(embed=embed)
 
-@bot.command(name="logs")
+@bot.command(name="logs", aliases=["log"])
 @commands.guild_only()
 @commands.has_guild_permissions(view_audit_log=True)
 async def logs_cmd(ctx: commands.Context, limit: int = 10):
@@ -1503,7 +1798,9 @@ async def logs_cmd(ctx: commands.Context, limit: int = 10):
     if not rows:
         return await ctx.send("Chưa có sự kiện bảo mật nào được ghi nhận.")
     lines = [f"<t:{int(ts)}:R> · **{event}** · {discord.utils.escape_markdown(detail)}" for ts,event,detail in rows]
-    await ctx.send("🛡️ **Nhật ký bảo mật gần đây**\n" + "\n".join(lines))
+    # Discord giới hạn 2000 ký tự mỗi tin.
+    for part in split_message("🛡️ **Nhật ký bảo mật gần đây**\n" + "\n".join(lines), max_parts=10):
+        await ctx.send(part, allowed_mentions=discord.AllowedMentions.none())
 
 @bot.command(name="userinfo")
 @commands.guild_only()
@@ -1525,7 +1822,7 @@ async def userinfo_cmd(ctx: commands.Context, member: discord.Member = None):
 @commands.guild_only()
 @commands.has_guild_permissions(moderate_members=True)
 async def warn_cmd(ctx: commands.Context, member: discord.Member, *, reason: str = "Không nêu lý do"):
-    if member.bot or member.id == ctx.guild.owner_id or member.top_role >= ctx.author.top_role:
+    if member.bot or member.id == ctx.guild.owner_id or (ctx.author.id != ctx.guild.owner_id and member.top_role >= ctx.author.top_role):
         return await ctx.send("❌ Không thể cảnh cáo thành viên này do thứ bậc/quyền hạn.")
     pac_king.execute("INSERT INTO pac_warnings(guild_id,user_id,moderator_id,reason,created) VALUES(?,?,?,?,?)",
                      (ctx.guild.id, member.id, ctx.author.id, reason[:500], time.time()))
@@ -1558,7 +1855,7 @@ async def timeout_cmd(ctx: commands.Context, member: discord.Member, duration: s
     seconds = amount * {"s":1,"m":60,"h":3600,"d":86400}[unit]
     if seconds < 1 or seconds > 28*86400:
         return await ctx.send("Thời lượng timeout phải từ 1 giây đến 28 ngày.")
-    if member.bot or member.id == ctx.guild.owner_id or member.top_role >= ctx.author.top_role:
+    if member.bot or member.id == ctx.guild.owner_id or (ctx.author.id != ctx.guild.owner_id and member.top_role >= ctx.author.top_role):
         return await ctx.send("❌ Không thể timeout thành viên này do thứ bậc/quyền hạn.")
     try:
         await member.timeout(timedelta(seconds=seconds), reason=f"{ctx.author}: {reason[:400]}")
@@ -1863,7 +2160,7 @@ def _text(d, xy, value, size, fill, width=560, bold=True, anchor="mm"):
     d.text(xy, value, font=_card_font(size, bold), fill=fill, anchor=anchor)
 
 
-def render_game(title, rows, verdict, color, left="", right="", pool=(), fixed=()):
+def _render_slots_game(title, rows, verdict, color, left="", right="", pool=(), fixed=()):
     """Trả về (danh sách GIF quay, ảnh PNG kết quả). Mỗi GIF dừng thêm một ô."""
     from PIL import Image, ImageDraw
     rows = [list(r) for r in rows]
@@ -1944,6 +2241,241 @@ def render_game(title, rows, verdict, color, left="", right="", pool=(), fixed=(
             spins.append(gif.getvalue())
     frame(set(order), 0, True).save(out, format="PNG")
     return spins, out.getvalue()
+
+
+
+def render_cinematic_game(title, rows, verdict, color, left="", right="", pool=(), fixed=(), section="GAME"):
+    """Bộ dựng PAC cinematic: arena neon, chiều sâu, ánh sáng và bảng kết quả."""
+    from PIL import Image, ImageDraw, ImageFilter
+
+    rows = [list(row) for row in rows if row] or [["🎮"]]
+    max_cols = max(len(row) for row in rows)
+    W, H = 1200, 760
+    accent = ACCENTS.get(color, ACCENTS[C_MAIN])
+    accent_soft = tuple(min(255, int(c * 0.68 + 72)) for c in accent)
+    reels = [i for i in range(len(rows[0])) if i not in fixed] if pool else []
+    order = reels[:1] + reels[2:][::-1] + reels[1:2]
+
+    # Nền chuyển sắc xanh đêm / tím điện ảnh.
+    img = Image.new("RGBA", (W, H), (8, 12, 28, 255))
+    d = ImageDraw.Draw(img)
+    top = (10, 18, 39)
+    bottom = (25, 13, 43)
+    for y in range(H):
+        t = y / max(1, H - 1)
+        eased = t * t * (3 - 2 * t)
+        col = tuple(int(a + (b - a) * eased) for a, b in zip(top, bottom))
+        d.line((0, y, W, y), fill=col + (255,))
+
+    # Vùng sáng hậu cảnh, hạt bụi và các vệt sáng chéo.
+    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    gd.ellipse((230, 55, 980, 690), fill=accent + (88,))
+    gd.ellipse((30, 190, 650, 720), fill=(20, 142, 255, 48))
+    gd.ellipse((620, 105, 1270, 660), fill=(205, 68, 182, 42))
+    gd.ellipse((390, 185, 850, 580), fill=(255, 202, 105, 20))
+    glow = glow.filter(ImageFilter.GaussianBlur(105))
+    img = Image.alpha_composite(img, glow)
+    rays = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    rd = ImageDraw.Draw(rays)
+    rd.polygon([(0, 0), (205, 0), (670, 565), (500, 565)], fill=(255, 255, 255, 17))
+    rd.polygon([(265, 0), (330, 0), (720, 565), (665, 565)], fill=accent + (15,))
+    rd.polygon([(820, 0), (955, 0), (765, 565), (640, 565)], fill=(150, 190, 255, 17))
+    rd.polygon([(1080, 0), (1200, 0), (1000, 565), (895, 565)], fill=accent + (22,))
+    rd.line((90, 0, 510, 575), fill=(255, 255, 255, 28), width=3)
+    rd.line((1110, 0, 845, 575), fill=(255, 255, 255, 22), width=3)
+    img = Image.alpha_composite(img, rays)
+
+    d = ImageDraw.Draw(img)
+    rng = random.Random(sum((i + 1) * ord(ch) for i, ch in enumerate(title)))
+    for _ in range(145):
+        x, y = rng.randrange(18, W - 18), rng.randrange(18, 555)
+        r = rng.choice((1, 1, 1, 2, 2, 3))
+        alpha = rng.randrange(38, 145)
+        d.ellipse((x - r, y - r, x + r, y + r), fill=(210, 222, 255, alpha))
+
+    # Viền ngoài nhiều lớp tạo cảm giác khung máy arcade.
+    d.rounded_rectangle((8, 8, W - 9, H - 9), radius=34,
+                        fill=(7, 10, 24, 125), outline=(accent[0], accent[1], accent[2], 235), width=4)
+    d.rounded_rectangle((20, 20, W - 21, H - 21), radius=29,
+                        outline=(210, 220, 255, 45), width=2)
+    d.line((52, 184, W - 52, 184), fill=accent + (190,), width=3)
+    d.line((52, 188, W - 52, 188), fill=(255, 255, 255, 48), width=1)
+    # Các vạch trang trí kiểu bảng điều khiển arcade.
+    for x in range(68, 1134, 42):
+        d.line((x, 194, x + 15, 194), fill=accent + (90,), width=2)
+    d.rounded_rectangle((45, 90, 57, 166), radius=5, fill=accent + (190,))
+    d.rounded_rectangle((W - 57, 90, W - 45, 166), radius=5, fill=(96, 190, 255, 180))
+
+    # Header: nhãn thương hiệu, tên game và mã màn chơi.
+    d.rounded_rectangle((56, 42, 360, 78), radius=17, fill=(18, 25, 49, 235),
+                        outline=(accent[0], accent[1], accent[2], 180), width=2)
+    _text(d, (208, 60), "VETENT JR  •  PAC ARCADE", 18, (218, 229, 255), 270)
+    _text(d, (W // 2, 122), title.upper(), 47, (255, 255, 255), 930)
+    section_text = f"{section.upper()}  /  CINEMATIC GAME SYSTEM"
+    _text(d, (W // 2, 160), section_text, 17, accent_soft, 850, False)
+    d.rounded_rectangle((942, 42, 1144, 78), radius=17, fill=(18, 25, 49, 235),
+                        outline=(255, 255, 255, 65), width=1)
+    _text(d, (1043, 60), "LIVE ROUND" if reels else "RESULT SCREEN", 16,
+          (230, 236, 255), 184)
+
+    # Arena trung tâm.
+    arena = (48, 207, 1152, 542)
+    d.rounded_rectangle(arena, radius=30, fill=(10, 17, 38, 202),
+                        outline=(accent[0], accent[1], accent[2], 190), width=3)
+    d.rounded_rectangle((60, 219, 1140, 530), radius=24,
+                        outline=(235, 240, 255, 48), width=1)
+    d.line((82, 237, 1118, 237), fill=(255, 255, 255, 52), width=1)
+    # Sàn đấu có vòng năng lượng và lưới phối cảnh nằm dưới các biểu tượng.
+    d.ellipse((250, 272, 950, 535), outline=accent + (54,), width=3)
+    d.ellipse((335, 292, 865, 520), outline=(115, 168, 255, 38), width=2)
+    d.ellipse((415, 310, 785, 505), outline=(255, 255, 255, 22), width=1)
+    for yy in (470, 490, 510, 528):
+        d.line((100, yy, 1100, yy), fill=(138, 160, 214, 18), width=1)
+    for xx in range(160, 1080, 80):
+        d.line((600, 415, xx, 540), fill=(138, 160, 214, 15), width=1)
+    d.line((82, 535, 1118, 535), fill=accent + (60,), width=2)
+    _text(d, (92, 258), "THE ARENA", 15, (148, 165, 205), 150, False, "lm")
+    d.ellipse((1081, 246, 1093, 258), fill=accent + (255,))
+    _text(d, (1110, 252), "ACTIVE", 13, (190, 202, 230), 70, False, "rm")
+
+    gap = 20
+    inner_w = 1010
+    tile_size = min(178, max(100, int((inner_w - gap * (max_cols - 1)) / max_cols)))
+    if len(rows) > 1:
+        available_height = arena[3] - arena[1] - 78 - 14 * (len(rows) - 1)
+        tile_size = min(tile_size, max(76, int(available_height / len(rows))))
+    row_heights = [tile_size for _ in rows]
+    total_h = sum(row_heights) + 14 * (len(rows) - 1)
+    row_y = arena[1] + 46 + max(0, (arena[3] - arena[1] - 60 - total_h) // 2)
+
+    # Tạo halo một lần rồi tái sử dụng cho mọi ô/frame để giảm thời gian render GIF.
+    tile_halo = Image.new("RGBA", (tile_size + 34, tile_size + 34), (0, 0, 0, 0))
+    halo_draw = ImageDraw.Draw(tile_halo)
+    halo_draw.rounded_rectangle((12, 12, tile_size + 21, tile_size + 21), radius=25,
+                                fill=accent + (66,))
+    tile_halo = tile_halo.filter(ImageFilter.GaussianBlur(13))
+
+    def get_icon(symbol, target_size):
+        try:
+            return _icon(symbol, target_size)
+        except Exception:
+            # Fallback chữ để game vẫn hiển thị nếu emoji CDN đang lỗi.
+            fallback = Image.new("RGBA", (target_size, target_size), (0, 0, 0, 0))
+            fd = ImageDraw.Draw(fallback)
+            _text(fd, (target_size // 2, target_size // 2), str(symbol),
+                  max(18, target_size // 2), (255, 255, 255), target_size - 4)
+            return fallback
+
+    def frame(shown, step, done):
+        canvas = img.copy()
+        draw = ImageDraw.Draw(canvas)
+        y_cursor = row_y
+        for row_index, row in enumerate(rows):
+            row_w = len(row) * tile_size + max(0, len(row) - 1) * gap
+            x_cursor = (W - row_w) // 2
+            for i, char in enumerate(row):
+                x, y = x_cursor + i * (tile_size + gap), y_cursor
+                spinning = row_index == 0 and i in reels and i not in shown and not done
+                hidden = row_index > 0 and bool(pool) and not done
+
+                # Halo mềm tái sử dụng bên dưới từng ô.
+                canvas.alpha_composite(tile_halo, (x - 17, y - 17))
+                draw = ImageDraw.Draw(canvas)
+                draw.rounded_rectangle((x, y, x + tile_size, y + tile_size), radius=24,
+                                       fill=(21, 31, 62, 250),
+                                       outline=(accent[0], accent[1], accent[2], 235 if done else 165), width=3)
+                draw.rounded_rectangle((x + 6, y + 6, x + tile_size - 6, y + tile_size - 6),
+                                       radius=20, fill=(26, 39, 75, 170),
+                                       outline=(235, 242, 255, 58), width=1)
+                draw.rounded_rectangle((x + 12, y + 12, x + tile_size - 12, y + int(tile_size * .34)),
+                                       radius=14, fill=(255, 255, 255, 12))
+                draw.line((x + 20, y + 14, x + tile_size - 20, y + 14),
+                          fill=(255, 255, 255, 72), width=2)
+                draw.rounded_rectangle((x + 13, y + 13, x + 43, y + 34), radius=9,
+                                       fill=(7, 11, 25, 185))
+                _text(draw, (x + 28, y + 23), f"{row_index + 1:02d}-{i + 1:02d}", 11,
+                      (168, 184, 220), 27, False)
+
+                icon_size = int(tile_size * 0.66)
+                if hidden:
+                    _text(draw, (x + tile_size // 2, y + tile_size // 2 + 5), "?", int(tile_size * 0.64),
+                          (190, 202, 230), tile_size - 18)
+                else:
+                    symbol = char
+                    if spinning and pool:
+                        symbol = pool[(step * 3 + i + row_index) % len(pool)]
+                    icon_img = get_icon(symbol, icon_size)
+                    ix = x + (tile_size - icon_size) // 2
+                    iy = y + (tile_size - icon_size) // 2 + 8
+                    canvas.alpha_composite(icon_img, (ix, iy))
+                    draw = ImageDraw.Draw(canvas)
+                # Corner glints for a polished glass-panel effect.
+                draw.arc((x + 11, y + 11, x + 49, y + 49), 190, 270,
+                         fill=(255, 255, 255, 78), width=2)
+                draw.arc((x + tile_size - 49, y + tile_size - 49,
+                          x + tile_size - 11, y + tile_size - 11), 10, 90,
+                         fill=accent + (135,), width=2)
+            y_cursor += tile_size + 14
+
+        draw = ImageDraw.Draw(canvas)
+        # Result ribbon with accent glow.
+        ribbon_glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        rg = ImageDraw.Draw(ribbon_glow)
+        rg.rounded_rectangle((150, 552, 1050, 635), radius=32, fill=accent + (54,))
+        ribbon_glow = ribbon_glow.filter(ImageFilter.GaussianBlur(17))
+        canvas = Image.alpha_composite(canvas, ribbon_glow)
+        draw = ImageDraw.Draw(canvas)
+        ribbon = (164, 562, 1036, 624)
+        draw.rounded_rectangle(ribbon, radius=25, fill=(17, 25, 51, 250),
+                               outline=accent + (255 if done else 180,), width=3)
+        draw.rounded_rectangle((ribbon[0] + 8, ribbon[1] + 7, ribbon[2] - 8, ribbon[3] - 7),
+                               radius=19, outline=(255, 255, 255, 30), width=1)
+        status = verdict if done else "ĐANG DIỄN RA  •  VÁN ĐẤU ĐANG ĐƯỢC XỬ LÝ"
+        _text(draw, (W // 2, 593), status, 29 if done else 22,
+              (255, 255, 255) if done else (189, 202, 229), 820)
+
+        # Hai bảng thông số được giữ tách bạch như HUD của game.
+        box_y1, box_y2 = 648, 724
+        for bx1, bx2 in ((60, 574), (626, 1140)):
+            draw.rounded_rectangle((bx1, box_y1, bx2, box_y2), radius=20,
+                                   fill=(19, 29, 55, 246), outline=(accent[0], accent[1], accent[2], 100), width=2)
+            draw.line((bx1 + 18, box_y1 + 9, bx2 - 18, box_y1 + 9),
+                      fill=accent + (150,), width=2)
+        _text(draw, (317, 665), "PLAYER / ENTRY", 13, (145, 164, 203), 460, False)
+        _text(draw, (317, 699), left or "PAC PLAYER", 22, (239, 243, 255), 470)
+        _text(draw, (883, 665), "PAYOUT / WALLET", 13, (145, 164, 203), 460, False)
+        _text(draw, (883, 699), right if done else "ĐANG TÍNH KẾT QUẢ", 22,
+              (239, 243, 255) if done else (180, 194, 224), 470)
+        draw = ImageDraw.Draw(canvas)
+        _text(draw, (W // 2, 742), "VETENT JR  •  PAC ARCADE  •  FAIR PLAY", 12,
+              (125, 140, 176), 520, False)
+        return canvas.convert("RGB")
+
+    out = io.BytesIO()
+    if not reels:
+        frame(set(), 0, True).save(out, format="PNG", optimize=True)
+        return [], out.getvalue()
+
+    pool = list(pool)[:12]
+    spins = []
+    for n in range(len(order)):
+        shown = set(order[:n])
+        frames = [frame(shown, step, False) for step in range(12)]
+        gif = io.BytesIO()
+        frames[0].save(gif, format="GIF", save_all=True, append_images=frames[1:],
+                       duration=FRAME_MS, loop=0, disposal=2, optimize=True)
+        spins.append(gif.getvalue())
+
+    frame(set(order), 0, True).save(out, format="PNG", optimize=True)
+    return spins, out.getvalue()
+
+
+def render_game(title, rows, verdict, color, left="", right="", pool=(), fixed=(), section="GAME"):
+    """PAC Slots giữ giao diện cũ; các PAC game còn lại dùng bộ dựng cinematic."""
+    if title == "PAC SLOTS":
+        return _render_slots_game(title, rows, verdict, color, left, right, pool, fixed)
+    return render_cinematic_game(title, rows, verdict, color, left, right, pool, fixed, section)
 
 
 def render_playing_card(rank, suit, color, note):
@@ -2572,6 +3104,34 @@ class Mines(_PAC_LAYOUT_VIEW_BASE):
 
 # ---------------- LỆNH GAME ----------------
 GAME_COOLDOWN = 5.0
+BATTLE_COOLDOWN = 60
+EVOLUTION_POWER = 20  # sức mạnh cộng thêm mỗi bậc tiến hóa
+
+
+def weapon_bonus(weapon):
+    """Chỉ số vũ khí đúng như ghi trong shop, dùng cho mọi chế độ."""
+    return WEAPONS[weapon][2] if weapon in WEAPONS else 0
+
+
+def pet_bonus(uid, pet):
+    """(cấp, điểm cộng từ cấp + tiến hóa) của một thú."""
+    row = pac_king.execute("SELECT xp FROM owo_pet_xp WHERE uid=? AND pet=?", (uid, pet)).fetchone()
+    level = 1 + ((row[0] if row else 0) // 100)
+    evo = pac_king.execute("SELECT tier FROM pac_pet_evolution WHERE uid=? AND pet=?", (uid, pet)).fetchone()
+    return level, min((level - 1) * 5, 200) + (evo[0] if evo else 0) * EVOLUTION_POWER
+
+
+def fighter(uid):
+    """Thú đang ra trận (đang trang bị, nếu không thì mạnh nhất còn sở hữu) và tổng điểm cộng."""
+    rows = pac_king.execute("SELECT item FROM items WHERE uid=? AND qty>0", (uid,)).fetchall()
+    owned = [r[0] for r in rows if r[0] in ANIMALS]
+    row = pac_king.execute("SELECT pet, weapon FROM owo_equip WHERE uid=?", (uid,)).fetchone()
+    equipped, weapon = row or ("", 0)
+    pet = equipped if equipped in owned else max(owned, key=lambda p: ANIMALS[p][0], default=None)
+    bonus = weapon_bonus(weapon)
+    if pet:
+        bonus += min(ANIMALS[pet][0], 100) + pet_bonus(uid, pet)[1]
+    return pet, bonus
 
 
 class Pac(commands.Cog):
@@ -2612,7 +3172,7 @@ class Pac(commands.Cog):
         """Gửi ảnh máy game, có quay nếu có pool. Tiền đã được xử lý trước khi gọi."""
         try:
             spins, final = await asyncio.to_thread(
-                render_game, title, rows, verdict, color, left, right, list(pool), fixed)
+                render_game, title, rows, verdict, color, left, right, list(pool), fixed, section=section)
 
             def file(data, ext):
                 return discord.File(io.BytesIO(data), filename=f"pac.{ext}")
@@ -2699,7 +3259,7 @@ class Pac(commands.Cog):
         if head == "paccon":
             return await self.give(m, parts[1:])
         if head == "xuanpac":
-            return await self.xuanpac(m, parts[1:])
+            return await self.xuanpac(m, [p.lower() for p in parts[1:]])
         cmd = parts[1].lower() if len(parts) > 1 else "help"
         args = [a.lower() for a in parts[2:]]
         aliases = {"coinflip": "cf", "balance": "donate",
@@ -2713,16 +3273,15 @@ class Pac(commands.Cog):
                    "achievements": "achievements", "achievement": "achievements", "market": "market", "evolve": "evolve", "skill": "skill", "skills": "skill", "guild": "guild", "boss": "boss", "raid": "boss", "dungeon": "dungeon", "pvp": "pvp", "craft": "craft", "event": "event", "dailyshop": "dailyshop", "dailybuy": "dailybuy",
                    "pray": "pray", "curse": "curse", "drake": "drake", "isthisa": "isthisa",
                    "distractedbf": "distractedbf", "spongebobchicken": "spongebobchicken"}
+        if head == "pac" and cmd in SOCIAL_COMMANDS:
+            left = self.wait(uid, "social", SOCIAL_COOLDOWN)
+            if left:
+                return await self.say(m, f"Lệnh tương tác hồi sau **{left}s**.", color=C_WARN,
+                                      delete_after=min(left, 10))
         handler = None if cmd == "fun_action" else getattr(self, "c_" + aliases.get(cmd, cmd), None)
         if handler:
             await handler(m, args)
-        elif head == "pac" and cmd in {
-            "hug","cuddle","kiss","pat","slap","punch","poke","lick","bite","tickle",
-            "highfive","wave","dance","blush","cry","smile","pout","sleepy","shrug",
-            "wag","stare","boop","hold","handholding","insult","nom","greet","happy",
-            "thumbsup","thinking","triggered","lewd","smug","grin","deredere","thonking",
-            "scoff","teehee","thumbs"
-        }:
+        elif head == "pac" and cmd in FUN_ACTIONS:
             await self.c_fun_action(m, args, cmd)
         elif head == "pac":
             await self.say(m, f"Không tìm thấy lệnh `{cmd}`. Dùng `pac help`.")
@@ -2874,23 +3433,19 @@ class Pac(commands.Cog):
         rows = [(pet, qty) for pet, qty in rows if pet in ANIMALS]
         if not rows:
             return await self.say(m, "Cần có thú hợp lệ trước. Dùng `pac hunt`.", title="⚔️ PAC Battle", color=C_WARN)
+        left = self.wait(m.author.id, "battle", BATTLE_COOLDOWN)
+        if left:
+            return await self.say(m, f"Thú đang hồi sức, đợi **{left}s**.", title="⚔️ PAC Battle", color=C_WARN)
         equipped, weapon = self.loadout(m.author.id)
         animal = (equipped if equipped in dict(rows)
                   else max(rows, key=lambda x: ANIMALS[x[0]][0])[0])
-        pet_row = pac_king.execute(
-            "SELECT xp FROM owo_pet_xp WHERE uid=? AND pet=?", (m.author.id, animal)
-        ).fetchone()
-        pet_level = 1 + ((pet_row[0] if pet_row else 0) // 100)
-        pet_level_bonus = min((pet_level - 1) * 5, 200)
-        evolution = pac_king.execute("SELECT tier FROM pac_pet_evolution WHERE uid=? AND pet=?", (m.author.id, animal)).fetchone()
-        evolution_bonus = (evolution[0] * 10) if evolution else 0
-        bonus = WEAPONS[weapon][2] if weapon in WEAPONS else 0
-        power = ANIMALS[animal][0] + pet_level_bonus + evolution_bonus + bonus + random.randint(1, 100)
+        pet_level, bonus = pet_bonus(m.author.id, animal)
+        power = ANIMALS[animal][0] + bonus + weapon_bonus(weapon) + random.randint(1, 100)
         enemy, enemy_power = random.choice(ENEMIES)
         enemy_power += random.randint(0, 100); won = power >= enemy_power
         pac_king.execute("UPDATE owo_stats SET battles=battles+1 WHERE uid=?", (m.author.id,))
         if won:
-            reward = random.randint(100, 200) + min(power // 10, 100)
+            reward = random.randint(40, 80)
             add(m.author.id, reward)
             pac_king.execute("UPDATE owo_stats SET wins=wins+1 WHERE uid=?", (m.author.id,))
             pac_king.execute("INSERT INTO owo_pet_xp(uid,pet,xp) VALUES(?,?,25) ON CONFLICT(uid,pet) DO UPDATE SET xp=xp+25", (m.author.id, animal))
@@ -3242,8 +3797,8 @@ class Pac(commands.Cog):
             ("🏰 Hệ thống mới V12", "`pac achievements` `pac market` (sell/buy/cancel) `pac guild` (create/join/leave)\n`pac boss` `pac dungeon` `pac pvp @người <cược>` `pac craft potion`\n`pac dailyshop` `pac dailybuy <1-3>` `pac event`", False),
             ("📈 Tiến trình", "`pac profile` `pac inventory` `pac quest`\n`pac level [@ai]` `pac level on/off` `pac top [cash|level]`", False),
             ("💞 Xã hội", "`pac marry @ai` `pac divorce`\n`pac cookie @ai` `pac ship @ai`", False),
-            ("🎉 Giải trí", "`pac 8b` `pac avatar` `pac gif` `pac pic` `pac define` `pac hug/slap/pat/dance @ai`\n`pac drake` `pac isthisa` `pac distractedbf` `pac spongebobchicken`", False),
-            ("🛠️ Khác", "`paccon give @ai <tiền>` • `xuanpac give @ai <tiền>` • `xuanpac claim` (admin)", False)])
+            ("🎉 Giải trí", "`pac 8b` `pac avatar` `pac gif` `pac pic` `pac define` `pac hug/slap/pat/dance @ai`\n`pac drake` `pac isthisa` `pac distractedbf` `pac spongebobchicken`\nLệnh tương tác: 30 giây dùng 1 lần", False),
+            ("🛠️ Khác", "`paccon give @ai <tiền>` • `xuanpac claim` (admin, 1 lần/ngày)", False)])
 
     async def c_donate(self, m, args):
         await self.say(m, f"# 💵 {user(m.author.id)['cash']:,}\n{CUR}", title="👛 Ví PAC", color=C_GOLD,
@@ -3269,17 +3824,15 @@ class Pac(commands.Cog):
         allowed = (m.author.id in PAC_ADMINS) if PAC_ADMINS else m.author.guild_permissions.administrator
         if not allowed:
             return await self.say(m, "⛔ Lệnh này chỉ admin dùng được.", title=title, color=C_LOSE)
-        if len(args) == 1 and args[0] == "claim":
-            add(m.author.id, 5000)
-            return await self.say(m, f"🎁 Bạn nhận {money(5000)}.", title=title, color=C_GOLD)
-        who = self.target(m, args[1]) if len(args) == 3 and args[0] == "give" else None
-        if (not who or not args[2].isdecimal() or len(args[2]) > 13
-                or int(args[2]) <= 0 or int(args[2]) > 10**12):
-            return await self.say(m, "Cách dùng: `xuanpac give @ai 500` hoặc `xuanpac claim`.",
-                                  title=title, color=C_WARN)
-        amount = int(args[2])
-        add(who.id, amount)
-        await self.say(m, f"🎁 Đã cấp {money(amount)} cho {who.mention}.", title=title, color=C_GOLD)
+        if args != ["claim"]:
+            return await self.say(m, "Cách dùng: `xuanpac claim`.", title=title, color=C_WARN)
+        day = datetime.now(TZ).date().isoformat()
+        cur = pac_king.execute("INSERT OR IGNORE INTO owo_quest_claim VALUES(?,?,?)",
+                               (m.author.id, day, "xuanpac"))
+        if cur.rowcount != 1:
+            return await self.say(m, "Hôm nay bạn đã nhận rồi.", title=title, color=C_WARN)
+        add(m.author.id, 5000)
+        await self.say(m, f"🎁 Bạn nhận {money(5000)}.", title=title, color=C_GOLD)
 
     async def c_daily(self, m, args):
         u = user(m.author.id)
@@ -3298,7 +3851,7 @@ class Pac(commands.Cog):
         add(m.author.id, reward)
         fields = [("🔥 Chuỗi", f"**{streak}** ngày\n{bar(min(streak, 30), 30)}  `{min(streak, 30)}/30`", False)]
         if u["spouse"]:
-            bonus = 100 * u["ring"]
+            bonus = 100 * max(u["ring"], user(u["spouse"])["ring"])
             add(m.author.id, bonus)
             add(u["spouse"], bonus)
             fields.append(("💞 Thưởng streamer", f"+{bonus:,} cho cả hai", False))
@@ -3371,22 +3924,33 @@ class Pac(commands.Cog):
         await self.play(m, "VƯỜN THÚ PAC", [cells[:6], cells[6:]], f"{len(owned)}/{len(ANIMALS)} loài", C_MAIN,
                         f"Tổng giá trị {total:,}", note=counts, section="ZOO")
 
+    def sellable(self, uid):
+        rows = pac_king.execute("SELECT item,qty FROM items WHERE uid=? AND qty>0", (uid,)).fetchall()
+        keep = self.loadout(uid)[0]
+        return [(i, q - (i == keep)) for i, q in rows if i in ANIMALS and q - (i == keep) > 0]
+
     async def c_sell(self, m, args):
-        rows = pac_king.execute(
-            "SELECT item,qty FROM items WHERE uid=? AND qty>0", (m.author.id,)
-        ).fetchall()
-        keep = self.loadout(m.author.id)[0]
-        rows = [(i, q - (i == keep)) for i, q in rows
-                if i in ANIMALS and q - (i == keep) > 0]
-        total = sum(ANIMALS[i][0] * q for i, q in rows)
-        for i, q in rows:
-            pac_king.execute("UPDATE items SET qty=qty-? WHERE uid=? AND item=?", (q, m.author.id, i))
-        pac_king.execute("DELETE FROM items WHERE uid=? AND qty<=0", (m.author.id,))
-        add(m.author.id, total)
+        uid = m.author.id
+        rows = self.sellable(uid)
+        if not rows:
+            return await self.say(m, "*Không có thú để bán.*", title="🧾 Bán thú", color=C_WARN, section="SHOP")
+        agreed = dict(rows)
+
+        def sell():
+            # Chỉ bán đúng những con đã liệt kê (thú bắt thêm sau đó được giữ lại).
+            sold = [(i, min(q, agreed[i])) for i, q in self.sellable(uid) if i in agreed]
+            total = sum(ANIMALS[i][0] * q for i, q in sold)
+            for i, q in sold:
+                pac_king.execute("UPDATE items SET qty=qty-? WHERE uid=? AND item=?", (q, uid, i))
+            pac_king.execute("DELETE FROM items WHERE uid=? AND qty<=0", (uid,))
+            add(uid, total)
+            return f"Đã bán, thu {money(total)}. Số dư {money(user(uid)['cash'])}."
+
         detail = "\n".join(f"{i} × {q}  →  `{ANIMALS[i][0] * q:,}`" for i, q in rows)
-        await self.say(m, detail or "*Không có thú để bán.*", title="🧾 Hóa đơn bán thú",
-                       color=C_GOLD if rows else C_WARN, fields=[
-            ("💰 Tổng thu", money(total), True), ("💳 Số dư", money(user(m.author.id)["cash"]), True)], section="SHOP")
+        total = sum(ANIMALS[i][0] * q for i, q in rows)
+        view = Confirm(uid, sell)
+        view.message = await self.say(m, f"{detail}\n\n**Tổng: {money(total)}**\nBán hết số này?",
+                                      title="🧾 Xác nhận bán thú", color=C_GOLD, view=view, section="SHOP")
 
     # ----- cờ bạc bằng tiền ảo -----
     async def c_cf(self, m, args):
@@ -3400,12 +3964,12 @@ class Pac(commands.Cog):
         result = random.choice("ht")
         won = pick == result
         if won:
-            add(m.author.id, bet * 2)
+            add(m.author.id, int(bet * 1.95))
         names = {"h": "🪙 Ngửa", "t": "🥇 Sấp"}
         await self.play(m, "TUNG ĐỒNG XU", [[names[result].split()[0]]],
                         f"{names[result].split()[1].upper()} • " + ("BẠN THẮNG" if won else "BẠN THUA"),
                         C_WIN if won else C_LOSE, f"Chọn {names[pick].split()[1]} • {bet:,}",
-                        f"Nhận {bet * 2 if won else 0:,} • Dư {user(m.author.id)['cash']:,}",
+                        f"Nhận {int(bet * 1.95) if won else 0:,} • Dư {user(m.author.id)['cash']:,}",
                         pool=["🪙", "🥇"], section="COINFLIP")
 
     async def c_slots(self, m, args):
@@ -3494,7 +4058,7 @@ class Pac(commands.Cog):
                 return await self.say(m, "Bạn đang độc thân. Dùng `pac streamer @ai`.", title=title, color=C_LOVE)
             return await self.say(m, f"Bạn đã cưới <@{u['spouse']}>", title=title, color=C_LOVE, fields=[
                 ("📅 Từ ngày", u["married_at"] or "—", True),
-                ("💍 Nhẫn", RINGS.get(u["ring"], ("Chưa có", 0))[0], True)], section="SOCIAL")
+                ("💍 Nhẫn", RINGS.get(max(u["ring"], user(u["spouse"])["ring"]), ("Chưa có", 0))[0], True)], section="SOCIAL")
         who = self.target(m, args[0])
         if not who or who.bot or who.id == m.author.id:
             return await self.say(m, "Hãy tag một người khác (không phải bot).", title=title, color=C_WARN)
@@ -3509,8 +4073,8 @@ class Pac(commands.Cog):
                 return "Không thể kết hôn nữa."
             today = datetime.now(TZ).date().isoformat()
             for me, other in ((m.author.id, who.id), (who.id, m.author.id)):
-                pac_king.execute("UPDATE users SET spouse=?, married_at=?, ring=? WHERE id=?",
-                                 (other, today, max(a["ring"], b["ring"]), me))
+                pac_king.execute("UPDATE users SET spouse=?, married_at=? WHERE id=?",
+                                 (other, today, me))
             return f"💒 {m.author.mention} và {who.mention} đã kết hôn! 🎉"
 
         view = Confirm(who.id, accept)
@@ -3528,12 +4092,12 @@ class Pac(commands.Cog):
         def split():
             if user(m.author.id)["spouse"] != spouse:
                 return "Không có gì để hủy."
-            pac_king.execute("UPDATE users SET spouse=0, married_at='', ring=0 WHERE id IN(?,?)",
+            pac_king.execute("UPDATE users SET spouse=0, married_at='' WHERE id IN(?,?)",
                              (m.author.id, spouse))
-            return "💔 Đã ly hôn. Nhẫn đã mất."
+            return "💔 Đã ly hôn. Mỗi người giữ nhẫn của mình."
 
         view = Confirm(m.author.id, split)
-        view.message = await self.say(m, "Bạn chắc chắn muốn ly hôn? Nhẫn sẽ bị mất.",
+        view.message = await self.say(m, "Bạn chắc chắn muốn ly hôn?",
                                       title="💔 Ly hôn", color=C_LOSE, view=view)
 
     # ----- cấp độ -----
@@ -3667,10 +4231,9 @@ class Pac(commands.Cog):
         need=300*(tier+1)
         if xp<need:
             return await self.say(m,f"Cần **{need} XP thú** để tiến hóa. Hiện có `{xp}`.",color=C_WARN)
-        pac_king.execute("UPDATE owo_pet_xp SET xp=xp-? WHERE uid=? AND pet=?",(need,uid,pet))
         pac_king.execute("INSERT INTO pac_pet_evolution(uid,pet,tier) VALUES(?,?,1) ON CONFLICT(uid,pet) DO UPDATE SET tier=tier+1",(uid,pet))
         newtier=tier+1
-        await self.say(m,f"**{pet}** đã tiến hóa lên bậc **{newtier}/3**! Sức mạnh thú tăng {newtier*10}%.",
+        await self.say(m,f"**{pet}** đã tiến hóa lên bậc **{newtier}/3**! Sức mạnh thú +{newtier*EVOLUTION_POWER}.",
                        title="✨ Tiến hóa thành công",color=C_GOLD,section="EVOLUTION")
 
     async def c_skill(self, m, args):
@@ -3682,7 +4245,7 @@ class Pac(commands.Cog):
             xp=pac_king.execute("SELECT xp FROM owo_pet_xp WHERE uid=? AND pet=?",(uid,pet)).fetchone()
             evo=pac_king.execute("SELECT tier FROM pac_pet_evolution WHERE uid=? AND pet=?",(uid,pet)).fetchone()
             tier=evo[0] if evo else 0; pxp=xp[0] if xp else 0
-            fields.append((pet,f"Cấp {1+pxp//100} · Tiến hóa {tier}/3\nKỹ năng: **{('Tấn công +' + str(tier*10) + '%') if tier else 'Chưa mở'}**",True))
+            fields.append((pet,f"Cấp {1+pxp//100} · Tiến hóa {tier}/3\nKỹ năng: **{('Tấn công +' + str(tier*EVOLUTION_POWER)) if tier else 'Chưa mở'}**",True))
         await self.say(m,"Kỹ năng mở khóa theo bậc tiến hóa. Dùng `pac evolve <thú>` để nâng cấp.",
                        title="🧬 Kỹ năng thú cưng",fields=fields[:20],section="PET SKILLS")
 
@@ -3730,18 +4293,17 @@ class Pac(commands.Cog):
         uid=m.author.id; day,row=await self._daily_activity(uid)
         if row[0]: return await self.say(m,"Bạn đã đánh Boss hôm nay. Quay lại sau khi reset ngày!",color=C_WARN)
         pac_king.execute("UPDATE pac_daily_activity SET boss=1 WHERE uid=? AND day=?",(uid,day))
-        pet,weapon=self.loadout(uid)
-        evo=pac_king.execute("SELECT tier FROM pac_pet_evolution WHERE uid=? AND pet=?",(uid,pet)).fetchone() if pet else None
-        power=20+(evo[0]*10 if evo else 0)+(weapon*8)+random.randint(0,30)
+        pet,bonus=fighter(uid)
+        power=40+bonus+random.randint(0,60)
         potion=pac_king.execute("SELECT qty FROM items WHERE uid=? AND item=?",(uid,"🧪 Potion")).fetchone()
         used_potion=bool(potion and potion[0]>0)
         if used_potion:
             pac_king.execute("UPDATE items SET qty=qty-1 WHERE uid=? AND item=?",(uid,"🧪 Potion"))
             pac_king.execute("DELETE FROM items WHERE uid=? AND item=? AND qty<=0",(uid,"🧪 Potion"))
             power+=20
-        boss_hp=45
+        boss_hp=random.randint(80,300)
         won=power>=boss_hp
-        reward=500+power*20 if won else 100
+        reward=500+min(power,500)*4 if won else 100
         add(uid,reward)
         self.owo_stat(uid)
         pac_king.execute("UPDATE owo_stats SET battles=battles+1,wins=wins+? WHERE uid=?",(int(won),uid))
@@ -3754,9 +4316,8 @@ class Pac(commands.Cog):
         uid=m.author.id; day,row=await self._daily_activity(uid)
         if row[1]: return await self.say(m,"Bạn đã khám phá Dungeon hôm nay.",color=C_WARN)
         pac_king.execute("UPDATE pac_daily_activity SET dungeon=1 WHERE uid=? AND day=?",(uid,day))
-        pet,weapon=self.loadout(uid)
-        evo=pac_king.execute("SELECT tier FROM pac_pet_evolution WHERE uid=? AND pet=?",(uid,pet)).fetchone() if pet else None
-        power=10+(evo[0]*8 if evo else 0)+weapon*6+random.randint(0,25)
+        pet,bonus=fighter(uid)
+        power=40+bonus+random.randint(0,40)
         potion=pac_king.execute("SELECT qty FROM items WHERE uid=? AND item=?",(uid,"🧪 Potion")).fetchone()
         used_potion=bool(potion and potion[0]>0)
         if used_potion:
@@ -3765,7 +4326,7 @@ class Pac(commands.Cog):
             power+=15
         floors=0
         for floor in range(1,6):
-            if power+random.randint(-8,15)<floor*9: break
+            if power+random.randint(-20,20)<floor*60: break
             floors=floor
         reward=floors*250
         if floors==5: reward+=500
@@ -3794,9 +4355,7 @@ class Pac(commands.Cog):
                 add(m.author.id,bet)
                 return "Đối thủ không còn đủ tiền; đã hoàn cược cho người thách đấu."
             def power(uid):
-                pet,weapon=self.loadout(uid)
-                evo=pac_king.execute("SELECT tier FROM pac_pet_evolution WHERE uid=? AND pet=?",(uid,pet)).fetchone() if pet else None
-                return random.randint(1,100)+(evo[0]*8 if evo else 0)+weapon*5
+                return random.randint(1,500)+fighter(uid)[1]
             a,b=power(m.author.id),power(target.id)
             if a==b:
                 add(m.author.id,bet); add(target.id,bet)
@@ -3806,9 +4365,33 @@ class Pac(commands.Cog):
             add(winner,payout)
             return f"😎 <@{m.author.id}>: `{a}` · 🤠 <@{target.id}>: `{b}`\n🏆 Người thắng: <@{winner}> · nhận {money(payout)} (phí 5%)."
 
-        view=Confirm(target.id,accept)
-        view.message=await self.say(m,f"{m.author.mention} thách đấu {target.mention} với mức cược **{money(bet)} mỗi người**.\nĐối thủ có 60 giây để chấp nhận.",
-                                   title="⚔️ PAC PvP — Lời thách đấu",color=C_GOLD,view=view,section="PVP")
+        view = Confirm(target.id, accept)
+        challenger_bonus = fighter(m.author.id)[1]
+        target_bonus = fighter(target.id)[1]
+        _, card_bytes = await asyncio.to_thread(
+            render_game,
+            "PAC PVP", [["⚔️", "⚡", "🛡️"]], "LỜI THÁCH ĐẤU 1V1", C_GOLD,
+            f"{m.author.display_name} • {money(bet)}",
+            f"{target.display_name} • {money(bet)}",
+            section="PVP",
+        )
+        card_embed = pac_card(
+            m.author, "⚔️ PAC PvP — Lời thách đấu",
+            f"{m.author.mention} thách đấu {target.mention}. Đối thủ có **60 giây** để chấp nhận.",
+            color=C_GOLD,
+            fields=[
+                ("🧑 Người thách đấu", f"{m.author.mention} • {money(bet)}", True),
+                ("🛡️ Đối thủ", f"{target.mention} • {money(bet)}", True),
+                ("⚡ Chỉ số cộng thêm", f"`{challenger_bonus}` vs `{target_bonus}` (mỗi bên cộng ngẫu nhiên 1–500)", False),
+            ], section="PVP",
+        )
+        card_embed.set_image(url="attachment://pac_pvp.png")
+        view.message = await m.channel.send(
+            embed=card_embed,
+            file=discord.File(io.BytesIO(card_bytes), filename="pac_pvp.png"),
+            view=view,
+            allowed_mentions=NO_PING,
+        )
 
     async def c_craft(self, m, args):
         if not args or args[0] not in ("potion","thuoc"):
@@ -4075,6 +4658,8 @@ class VetentAI(commands.Cog):
         self.histories = defaultdict(lambda: deque(maxlen=AI_HISTORY_TURNS * 2))
         self.chat_ready = {}
         self.feedback_ready = {}
+        self.processed_message_ids = set()
+        self.processed_message_order = deque()
         self.slots = asyncio.Semaphore(3)  # tối đa 3 yêu cầu AI cùng lúc
         log.info(
             "AI loaded | gemini_keys=%s model=%s",
@@ -4087,6 +4672,17 @@ class VetentAI(commands.Cog):
     async def cog_unload(self):
         if self.session:
             await self.session.close()
+
+    def remember_message_once(self, message_id: int) -> bool:
+        """Chặn xử lý lặp cùng một Discord message trong vòng đời tiến trình."""
+        if message_id in self.processed_message_ids:
+            return False
+        self.processed_message_ids.add(message_id)
+        self.processed_message_order.append(message_id)
+        if len(self.processed_message_order) > 1024:
+            expired = self.processed_message_order.popleft()
+            self.processed_message_ids.discard(expired)
+        return True
 
     def history_for(self, guild_id: int, user_id: int):
         key = (guild_id, user_id)
@@ -4396,31 +4992,43 @@ class VetentAI(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message):
-        if message.author.bot:
+        # Chỉ tin do người dùng gửi mới được đưa vào hội thoại; webhook/bot không được giả danh.
+        if message.author.bot or getattr(message, "webhook_id", None):
             return
 
         content = (message.content or "").strip()
+        referenced_message = None
         if message.guild is None:
-            # Tin nhắn riêng: chỉ cần nhắn trực tiếp cho bot là AI trả lời.
-            # Các lệnh bắt đầu bằng ! vẫn dành cho command handler.
+            # DM vẫn là hội thoại trực tiếp với bot; command prefix không gọi AI.
             if not content or content.startswith("!"):
                 return
         else:
             if is_blacklisted(message.guild.id, message.author.id):
                 return
-            lowered = content.lower()
+            lowered = content.casefold()
             head = lowered.split(maxsplit=1)[0] if lowered else ""
             if head in ("pac", "paccon", "xuanpac") or content.startswith("!"):
                 return
-            if message.mention_everyone or len(message.mentions) >= 5 or not is_ai_message(message):
+            if message.mention_everyone or len(message.mentions) >= 5:
                 return
+            if not await is_ai_message(message):
+                return
+            # Chỉ fetch reply sau khi đã xác nhận đây là lượt gọi AI, tránh chậm mọi reply thường.
+            if message.reference:
+                referenced_message = getattr(message, "_vetent_resolved_reference", None)
+                if referenced_message is None:
+                    referenced_message = await resolve_message_reference(message)
+            # Lệnh voice được listener riêng xử lý, không gửi thêm một câu trả lời AI.
             if parse_voice_intent(content):
                 return
 
+        if not self.remember_message_once(message.id):
+            return
+
         referenced = None
-        original = message.reference.resolved if message.reference else None
-        if isinstance(original, discord.Message) and original.author.id == getattr(self.bot.user, "id", None):
-            referenced = original.content or ""
+        if (referenced_message is not None and self.bot.user is not None
+                and referenced_message.author.id == self.bot.user.id):
+            referenced = referenced_message.content or ""
 
         prompt = content
         if self.bot.user and message.guild is not None:

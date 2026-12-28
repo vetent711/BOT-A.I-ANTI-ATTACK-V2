@@ -1646,8 +1646,32 @@ EMOJI_URL = "https://cdn.jsdelivr.net/npm/emoji-datasource-twitter@15.1.2/img/tw
 ENEMY_ICONS = {"Slime": "🦠", "Dơi": "🦇", "Goblin": "👺", "Bộ xương": "💀", "Wolf": "🐺",
                "Orc": "👹", "Golem": "🗿", "Dragon": "🐲", "Demon": "😈"}
 _ICONS = {}
-FRAME_MS = 40         # thời gian mỗi khung: càng nhỏ quay càng nhanh (không nên dưới 20)
-STAGE_SECONDS = 2.2   # thời gian trước khi mỗi ô dừng: càng lớn quay càng lâu
+_SLOT_ICONS = {}
+_SLOT_SPRITE_FRAMES = {"🍒": 1, "🍋": 4, "🔔": 7, "⭐": 10, "💎": 13}
+FRAME_MS = 60         # 60ms/frame: chuyển động mượt, ổn định trên Discord
+STAGE_SECONDS = 2.2
+
+
+def _slot_icon(char, size):
+    """Lấy đúng biểu tượng PAC SLOTS từ pacspin.gif đi kèm dự án."""
+    from PIL import Image
+    if char not in _SLOT_ICONS:
+        sprite_path = os.path.join(_CARD_DIR, "pacspin.gif")
+        frame_index = _SLOT_SPRITE_FRAMES.get(char)
+        if frame_index is None or not os.path.isfile(sprite_path):
+            return _icon(char, size)
+        with Image.open(sprite_path) as sheet:
+            sheet.seek(frame_index)
+            icon = sheet.convert("RGBA")
+        bbox = icon.getchannel("A").getbbox()
+        if bbox:
+            icon = icon.crop(bbox)
+        _SLOT_ICONS[char] = icon
+    icon = _SLOT_ICONS[char]
+    icon.thumbnail((size, size), Image.LANCZOS)
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    canvas.alpha_composite(icon, ((size - icon.width) // 2, (size - icon.height) // 2))
+    return canvas
 ACCENTS = {C_WIN: (34, 197, 94), C_LOSE: (239, 68, 68), C_WARN: (245, 158, 11),
            C_GOLD: (250, 204, 21), C_INFO: (56, 189, 248), C_MAIN: (139, 92, 246)}
 
@@ -1726,14 +1750,14 @@ def render_game(title, rows, verdict, color, left="", right="", pool=(), fixed=(
                 icon = int(size * 0.68)
                 off = (size - icon) // 2
                 if spinning:
-                    # ba biểu tượng trượt dọc tạo cảm giác cuộn
-                    shift = (step % 3) * size // 3
+                    # Cuộn biểu tượng theo trục dọc; các biểu tượng kế tiếp đi vào khung.
+                    shift = (step % 6) * size // 6
                     for k in (-1, 0, 1):
-                        pic = _icon(pool[(step // 3 + i + k) % len(pool)], icon)
-                        cell.alpha_composite(pic, (off, off)) if k == 0 and not shift else \
-                            cell.paste(pic, (off, off + k * size + shift), pic)
+                        symbol = pool[(step // 2 + i + k) % len(pool)]
+                        pic = _slot_icon(symbol, icon) if title == "PAC SLOTS" else _icon(symbol, icon)
+                        cell.paste(pic, (off, off + k * size + shift), pic)
                 elif not hidden:
-                    pic = _icon(char, icon)
+                    pic = _slot_icon(char, icon) if title == "PAC SLOTS" else _icon(char, icon)
                     cell.alpha_composite(pic, (off, off))
                 mask = Image.new("L", (size, size))
                 ImageDraw.Draw(mask).rounded_rectangle((0, 0, size - 1, size - 1), 18, fill=255)
@@ -1754,14 +1778,28 @@ def render_game(title, rows, verdict, color, left="", right="", pool=(), fixed=(
     pool = pool[:6]
     order = reels[:1] + reels[2:][::-1] + reels[1:2]  # ô giữa dừng sau cùng
     spins = []
-    for n in range(len(order)):
-        shown = set(order[:n])
-        # một vòng đủ mọi biểu tượng nên GIF lặp không bị giật
-        frames = [frame(shown, step, False) for step in range(len(pool) * 3)]
+    if title == "PAC SLOTS" and len(order) == 3:
+        # Một GIF duy nhất: ba ô dừng lần lượt, không thay attachment giữa chừng.
+        frames = []
+        total_frames = 54
+        stop_at = {order[0]: 18, order[1]: 34, order[2]: 50}
+        for step in range(total_frames):
+            shown = {idx for idx, stop in stop_at.items() if step >= stop}
+            frames.append(frame(shown, step, False))
+        frames.append(frame(set(order), 0, True))
         gif = io.BytesIO()
         frames[0].save(gif, format="GIF", save_all=True, append_images=frames[1:],
-                       duration=FRAME_MS, loop=0)
+                       duration=[FRAME_MS] * total_frames + [1000], loop=1,
+                       disposal=2, optimize=False)
         spins.append(gif.getvalue())
+    else:
+        for n in range(len(order)):
+            shown = set(order[:n])
+            frames = [frame(shown, step, False) for step in range(len(pool) * 3)]
+            gif = io.BytesIO()
+            frames[0].save(gif, format="GIF", save_all=True, append_images=frames[1:],
+                           duration=FRAME_MS, loop=0)
+            spins.append(gif.getvalue())
     frame(set(order), 0, True).save(out, format="PNG")
     return spins, out.getvalue()
 
@@ -2434,7 +2472,7 @@ class Pac(commands.Cog):
                     if not msg:
                         raise
                     break
-                await asyncio.sleep(max(STAGE_SECONDS, 3.5 / len(spins)))
+                await asyncio.sleep(4.0 if title == "PAC SLOTS" else max(STAGE_SECONDS, 3.5 / len(spins)))
             if msg:
                 try:
                     return await msg.edit(content=shown_note, attachments=[file(final, "png")],

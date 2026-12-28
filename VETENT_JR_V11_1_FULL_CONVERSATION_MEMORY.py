@@ -489,6 +489,41 @@ async def on_member_join(member: discord.Member):
             log.exception("Re-ban failed")
         return
 
+    # Tự cấp role và gửi lời chào cho thành viên mới.
+    # Chỉ áp dụng trong server có đúng role/kênh được cấu hình bên dưới.
+    welcome_role = guild.get_role(1582792468607402085)
+    if welcome_role is None:
+        log.error("Welcome role 1582792468607402085 not found in guild %s", guild.id)
+    else:
+        try:
+            await member.add_roles(
+                welcome_role,
+                reason="VETENT JR: tự động cấp role cho thành viên mới"
+            )
+            log.info("Assigned welcome role %s to member %s in guild %s",
+                     welcome_role.id, member.id, guild.id)
+        except discord.Forbidden:
+            log.error(
+                "Cannot assign welcome role in guild %s: check Manage Roles and bot role hierarchy",
+                guild.id
+            )
+        except discord.HTTPException:
+            log.exception("Failed assigning welcome role to member %s", member.id)
+
+    welcome_channel = guild.get_channel(1582803167198973972)
+    if welcome_channel is None:
+        log.error("Welcome channel 1582803167198973972 not found in guild %s", guild.id)
+    elif isinstance(welcome_channel, (discord.TextChannel, discord.Thread)):
+        try:
+            await welcome_channel.send(
+                f"chào mừng {member.mention} đã đến với THE LIEMS NIGHT MARE",
+                allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False)
+            )
+        except discord.Forbidden:
+            log.error("Cannot send welcome message in channel %s", welcome_channel.id)
+        except discord.HTTPException:
+            log.exception("Failed sending welcome message for member %s", member.id)
+
     now = time.time()
     arrivals = join_tracker[guild.id]
     arrivals.append((now, member.id))
@@ -1260,7 +1295,7 @@ async def destroy_cmd(
 PAC_MESSAGE = (
     "YÊU BỐ ĐƯỜNG QUANG CƯỜNG - ROLE SERVER SẼ KHÔNG CHO TỰ TIỆN , "
     "THAM GIA EVENT HÀNG TUẦN THÌ SẼ CÓ ROLE , HOẶC ĐĂNG KÍ VÀ THEO DÕI KÊNH "
-    "XUANPAC - CƯƠNG QUÀNG THÌ SẼ CÓ ROLE @everyone"
+    "XUANPAC - CƯƠNG QUÀNG THÌ SẼ CÓ ROLE"
 )
 
 @bot.tree.command(name="pac", description="Gửi thông báo role của server (Admin).")
@@ -1282,7 +1317,7 @@ async def pac(interaction: discord.Interaction):
     try:
         await interaction.channel.send(
             PAC_MESSAGE,
-            allowed_mentions=discord.AllowedMentions(everyone=True)
+            allowed_mentions=discord.AllowedMentions.none()
         )
     except discord.HTTPException:
         log.exception("/pac failed in guild %s", interaction.guild_id)
@@ -1292,10 +1327,16 @@ async def pac(interaction: discord.Interaction):
         )
         return
 
-    note = "✅ Đã gửi thông báo."
-    if not interaction.app_permissions.mention_everyone:
-        note += " Nhưng bot thiếu quyền **Mention @everyone** nên sẽ không ping được ai."
-    await interaction.followup.send(note, ephemeral=True)
+    await interaction.followup.send("✅ Đã gửi thông báo (không tag @everyone).", ephemeral=True)
+
+# ---------- SLASH COMMAND: /obito ----------
+@bot.tree.command(name="obito", description="Gửi câu trêu Obito.")
+@app_commands.guild_only()
+async def obito(interaction: discord.Interaction):
+    await interaction.response.send_message(
+        "djt djt djt djt djt djt thằng obito",
+        allowed_mentions=discord.AllowedMentions.none()
+    )
 
 # ---------- SLASH COMMAND: /level ----------
 @bot.tree.command(name="level", description="Xem cấp độ PAC.")
@@ -1318,7 +1359,8 @@ async def help(ctx: commands.Context):
     embed.add_field(name="/undeffend", value="Khôi phục quyền chat đã lưu trước /deffend (Admin)", inline=False)
     embed.add_field(name="/destroy [target]", value="Xóa tin trùng lặp ≥75% ở kênh/danh mục chọn, bỏ trống = toàn server (Admin)", inline=False)
     embed.add_field(name="Bảo mật V12", value="Phát hiện webhook trái phép/spam, cảnh báo cấp Administrator, phát hiện tạo role hàng loạt và theo dõi spam từ bot/app bên ngoài.", inline=False)
-    embed.add_field(name="/pac", value="Gửi thông báo role kèm @everyone (Admin)", inline=False)
+    embed.add_field(name="/pac", value="Gửi thông báo role (không tag @everyone, Admin)", inline=False)
+    embed.add_field(name="/obito", value="Gửi câu: djt djt djt djt djt djt thằng obito", inline=False)
     embed.add_field(name="!unblacklist <ID>", value="Gỡ blacklist và ban (Chủ server)", inline=False)
     embed.add_field(name="!blacklist", value="Xem số ID đang bị blacklist", inline=False)
     embed.add_field(name="pac help", value="Xem lệnh game PAC", inline=False)

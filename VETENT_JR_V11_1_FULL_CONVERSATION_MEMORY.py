@@ -717,10 +717,14 @@ async def purge_matching_spam_messages(
 
 # ---------- SERVER DEFEND / LOCKDOWN ----------
 LOCKED_PERMISSIONS = tuple(name for name in (
+    # Text-only lockdown: tuyệt đối không thay đổi quyền voice.
     "send_messages", "send_messages_in_threads", "create_public_threads",
-    "create_private_threads", "add_reactions", "connect", "speak", "request_to_speak",
-    "send_voice_messages", "send_polls", "create_polls", "use_application_commands",
-    "use_external_apps",
+    "create_private_threads", "add_reactions", "send_polls", "create_polls",
+    "use_application_commands", "use_external_apps",
+) if hasattr(discord.PermissionOverwrite, name))
+# Các quyền này chỉ dùng khi khôi phục bản backup do phiên bản cũ tạo ra.
+LEGACY_VOICE_PERMISSIONS = tuple(name for name in (
+    "connect", "speak", "request_to_speak", "send_voice_messages",
 ) if hasattr(discord.PermissionOverwrite, name))
 
 db.execute("""
@@ -756,7 +760,7 @@ async def lock_channel(guild: discord.Guild, channel, reason: str):
     # Bot phải tự giữ quyền trước, nếu không sẽ tự khóa chính mình và không mở lại được.
     if me is not None and not me.guild_permissions.administrator:
         mine = backup_overwrite(guild, channel, me)
-        for name in ("view_channel", "send_messages", "connect"):
+        for name in ("view_channel", "send_messages"):
             setattr(mine, name, True)
         await channel.set_permissions(me, overwrite=mine, reason=reason)
 
@@ -780,7 +784,12 @@ async def lock_channel(guild: discord.Guild, channel, reason: str):
 async def activate_defend(guild: discord.Guild, reason: str = "Manual /deffend"):
     changed = 0
     failed = 0
-    for channel in list(guild.channels):
+    # Chỉ khóa các kênh chat/forum; bỏ qua voice, stage và category.
+    text_channels = [
+        channel for channel in guild.channels
+        if isinstance(channel, (discord.TextChannel, discord.ForumChannel))
+    ]
+    for channel in text_channels:
         try:
             await lock_channel(guild, channel, f"VETENT JR DEFEND: {reason}")
             changed += 1
@@ -797,9 +806,10 @@ async def activate_defend(guild: discord.Guild, reason: str = "Manual /deffend")
 @bot.event
 async def on_guild_channel_create(channel):
     # Kênh tạo ra trong lúc đang phòng thủ cũng bị khóa.
-    if is_defend_active(channel.guild.id):
+    if (is_defend_active(channel.guild.id)
+            and isinstance(channel, (discord.TextChannel, discord.ForumChannel))):
         try:
-            await lock_channel(channel.guild, channel, "VETENT JR DEFEND: kênh mới")
+            await lock_channel(channel.guild, channel, "VETENT JR DEFEND: kênh chat mới")
         except (discord.Forbidden, discord.HTTPException):
             log.warning("Could not lock new channel %s", channel.id)
 
@@ -1427,7 +1437,7 @@ async def on_message(message: discord.Message):
 # ---------- MANUAL LOCKDOWN: SLASH COMMANDS ----------
 @bot.tree.command(
     name="deffend",
-    description="Khóa TOÀN BỘ kênh chat, voice, thread để bảo vệ server khi bị RAID."
+    description="Chỉ khóa các kênh chat và forum; không khóa voice."
 )
 @app_commands.guild_only()
 @app_commands.default_permissions(administrator=True)
@@ -1452,9 +1462,9 @@ async def deffend(interaction: discord.Interaction):
         reason=f"/deffend by {interaction.user}"
     )
     await interaction.followup.send(
-        f"🛡️ **DEFEND đã kích hoạt.** Đã khóa {changed} kênh; "
-        f"{failed} kênh gặp lỗi quyền. Không ai (trừ Administrator) chat, tạo thread, "
-        "vào voice hay dùng app command được. Dùng `/undeffend` để khôi phục quyền cũ.",
+        f"🛡️ **DEFEND đã kích hoạt.** Đã khóa {changed} kênh chat/forum; "
+        f"{failed} kênh gặp lỗi quyền. Thành viên không thể gửi tin nhắn hoặc tạo thread. "
+        "Kênh voice vẫn hoạt động bình thường. Dùng `/undeffend` để khôi phục quyền chat cũ.",
         ephemeral=True
     )
 
@@ -1525,7 +1535,7 @@ async def restore_defend(guild: discord.Guild, reason: str = "Manual /undeffend"
             original = discord.PermissionOverwrite.from_pair(
                 discord.Permissions(int(allow_value)), discord.Permissions(int(deny_value)))
             current = channel.overwrites_for(target)
-            names = set(LOCKED_PERMISSIONS)
+            names = set(LOCKED_PERMISSIONS) | set(LEGACY_VOICE_PERMISSIONS)
             if target_id == me_id:
                 names.add("view_channel")
             for name in names:
@@ -3014,11 +3024,20 @@ def score(hand):
     return total
 
 
+def draw_opening_hand():
+    """Chia 2 lá đầu ván và loại mọi bộ bài có tổng điểm từ 21 trở lên."""
+    hand = [draw(), draw()]
+    while score(hand) >= 21:
+        hand = [draw(), draw()]
+    return hand
+
+
 class Blackjack(OwnerView):
     def __init__(self, cog, uid, bet):
-        super().__init__(uid)
+        super().__init__(uid, timeout=180)
         self.cog, self.bet = cog, bet
-        self.me, self.dealer = [draw(), draw()], [draw(), draw()]
+        # Cả người chơi và Dealer đều không thể mở đầu ván với 21 điểm.
+        self.me, self.dealer = draw_opening_hand(), draw_opening_hand()
         self.busy = False
 
     async def interaction_check(self, interaction):
@@ -3037,10 +3056,14 @@ class Blackjack(OwnerView):
         return "  ".join(f"`{card}`" for card in hand)
 
     def embed(self, result=None):
+        # Giao diện Blackjack trung tính, dễ đọc; không dùng màu thắng/thua chói.
+        self.hit.disabled = bool(result) or score(self.me) >= 21
+        self.stand.disabled = bool(result)
+        player = self.cog.bot.get_user(self.owner_id)
         e = discord.Embed(
-            title="🃏 PAC BLACKJACK",
-            description=f"**{self.cog.bot.get_user(self.owner_id).display_name if self.cog.bot.get_user(self.owner_id) else 'Người chơi'}** cược **{self.bet:,} {CUR}**",
-            color=discord.Color.green() if result and result.startswith("🎉") else discord.Color.red() if result and result.startswith("💸") else discord.Color.blue()
+            title="PAC BLACKJACK",
+            description=f"**{player.display_name if player else 'Người chơi'}** cược **{self.bet:,} {CUR}**",
+            color=0x58616D
         )
         dealer_cards = self.cards(self.dealer) if result else f"`{self.dealer[0]}`  `🂠`"
         dealer_score = f" ({score(self.dealer)})" if result else " (??)"
@@ -4419,21 +4442,8 @@ class Pac(commands.Cog):
             return
         self.playing.add(m.author.id)
         view = Blackjack(self, m.author.id, bet)
-        if score(view.me) == 21:
-            # finish() settles the payout and releases the play lock exactly once.
-            # Do not refund the stake if only the result-message delivery fails.
-            result_embed = view.finish()
-            try:
-                view.message = await m.channel.send(
-                    embed=result_embed, allowed_mentions=NO_PING
-                )
-            except discord.HTTPException:
-                log.exception("Natural Blackjack settled but channel result could not be sent")
-                try:
-                    await m.author.send(embed=result_embed)
-                except discord.HTTPException:
-                    log.exception("Could not DM natural Blackjack result to player %s", m.author.id)
-            return
+        # Luôn gửi bàn chơi có nút. Nếu được Blackjack tự nhiên (21), nút Rút
+        # tự khóa nhưng người chơi vẫn thấy bàn và có thể bấm Dằn để nhận kết quả.
         await self.open_game(m, view, bet, embed=view.embed(), view=view)
 
     async def c_hl(self, m, args):

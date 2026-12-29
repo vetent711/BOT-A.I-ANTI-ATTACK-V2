@@ -2491,227 +2491,81 @@ def _render_slots_game(title, rows, verdict, color, left="", right="", pool=(), 
 
 
 def render_cinematic_game(title, rows, verdict, color, left="", right="", pool=(), fixed=(), section="GAME"):
-    """Bộ dựng PAC cinematic: arena neon, chiều sâu, ánh sáng và bảng kết quả."""
-    from PIL import Image, ImageDraw, ImageFilter
+    """PAC game renderer: giao diện tối giản, giữ GIF quay biểu tượng."""
+    from PIL import Image, ImageDraw
 
     rows = [list(row) for row in rows if row] or [["🎮"]]
     max_cols = max(len(row) for row in rows)
-    W, H = 1200, 760
+    W, H = 1000, 620
     accent = ACCENTS.get(color, ACCENTS[C_MAIN])
-    accent_soft = tuple(min(255, int(c * 0.68 + 72)) for c in accent)
     reels = [i for i in range(len(rows[0])) if i not in fixed] if pool else []
     order = reels[:1] + reels[2:][::-1] + reels[1:2]
-
-    # Nền chuyển sắc xanh đêm / tím điện ảnh.
-    img = Image.new("RGBA", (W, H), (8, 12, 28, 255))
-    d = ImageDraw.Draw(img)
-    top = (10, 18, 39)
-    bottom = (25, 13, 43)
-    for y in range(H):
-        t = y / max(1, H - 1)
-        eased = t * t * (3 - 2 * t)
-        col = tuple(int(a + (b - a) * eased) for a, b in zip(top, bottom))
-        d.line((0, y, W, y), fill=col + (255,))
-
-    # Vùng sáng hậu cảnh, hạt bụi và các vệt sáng chéo.
-    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(glow)
-    gd.ellipse((230, 55, 980, 690), fill=accent + (88,))
-    gd.ellipse((30, 190, 650, 720), fill=(20, 142, 255, 48))
-    gd.ellipse((620, 105, 1270, 660), fill=(205, 68, 182, 42))
-    gd.ellipse((390, 185, 850, 580), fill=(255, 202, 105, 20))
-    glow = glow.filter(ImageFilter.GaussianBlur(105))
-    img = Image.alpha_composite(img, glow)
-    rays = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    rd = ImageDraw.Draw(rays)
-    rd.polygon([(0, 0), (205, 0), (670, 565), (500, 565)], fill=(255, 255, 255, 17))
-    rd.polygon([(265, 0), (330, 0), (720, 565), (665, 565)], fill=accent + (15,))
-    rd.polygon([(820, 0), (955, 0), (765, 565), (640, 565)], fill=(150, 190, 255, 17))
-    rd.polygon([(1080, 0), (1200, 0), (1000, 565), (895, 565)], fill=accent + (22,))
-    rd.line((90, 0, 510, 575), fill=(255, 255, 255, 28), width=3)
-    rd.line((1110, 0, 845, 575), fill=(255, 255, 255, 22), width=3)
-    img = Image.alpha_composite(img, rays)
-
-    d = ImageDraw.Draw(img)
-    rng = random.Random(sum((i + 1) * ord(ch) for i, ch in enumerate(title)))
-    for _ in range(145):
-        x, y = rng.randrange(18, W - 18), rng.randrange(18, 555)
-        r = rng.choice((1, 1, 1, 2, 2, 3))
-        alpha = rng.randrange(38, 145)
-        d.ellipse((x - r, y - r, x + r, y + r), fill=(210, 222, 255, alpha))
-
-    # Viền ngoài nhiều lớp tạo cảm giác khung máy arcade.
-    d.rounded_rectangle((8, 8, W - 9, H - 9), radius=34,
-                        fill=(7, 10, 24, 125), outline=(accent[0], accent[1], accent[2], 235), width=4)
-    d.rounded_rectangle((20, 20, W - 21, H - 21), radius=29,
-                        outline=(210, 220, 255, 45), width=2)
-    d.line((52, 184, W - 52, 184), fill=accent + (190,), width=3)
-    d.line((52, 188, W - 52, 188), fill=(255, 255, 255, 48), width=1)
-    # Các vạch trang trí kiểu bảng điều khiển arcade.
-    for x in range(68, 1134, 42):
-        d.line((x, 194, x + 15, 194), fill=accent + (90,), width=2)
-    d.rounded_rectangle((45, 90, 57, 166), radius=5, fill=accent + (190,))
-    d.rounded_rectangle((W - 57, 90, W - 45, 166), radius=5, fill=(96, 190, 255, 180))
-
-    # Header: nhãn thương hiệu, tên game và mã màn chơi.
-    d.rounded_rectangle((56, 42, 360, 78), radius=17, fill=(18, 25, 49, 235),
-                        outline=(accent[0], accent[1], accent[2], 180), width=2)
-    _text(d, (208, 60), "VETENT JR  •  PAC ARCADE", 18, (218, 229, 255), 270)
-    _text(d, (W // 2, 122), title.upper(), 47, (255, 255, 255), 930)
-    section_text = f"{section.upper()}  /  CINEMATIC GAME SYSTEM"
-    _text(d, (W // 2, 160), section_text, 17, accent_soft, 850, False)
-    d.rounded_rectangle((942, 42, 1144, 78), radius=17, fill=(18, 25, 49, 235),
-                        outline=(255, 255, 255, 65), width=1)
-    _text(d, (1043, 60), "LIVE ROUND" if reels else "RESULT SCREEN", 16,
-          (230, 236, 255), 184)
-
-    # Arena trung tâm.
-    arena = (48, 207, 1152, 542)
-    d.rounded_rectangle(arena, radius=30, fill=(10, 17, 38, 202),
-                        outline=(accent[0], accent[1], accent[2], 190), width=3)
-    d.rounded_rectangle((60, 219, 1140, 530), radius=24,
-                        outline=(235, 240, 255, 48), width=1)
-    d.line((82, 237, 1118, 237), fill=(255, 255, 255, 52), width=1)
-    # Sàn đấu có vòng năng lượng và lưới phối cảnh nằm dưới các biểu tượng.
-    d.ellipse((250, 272, 950, 535), outline=accent + (54,), width=3)
-    d.ellipse((335, 292, 865, 520), outline=(115, 168, 255, 38), width=2)
-    d.ellipse((415, 310, 785, 505), outline=(255, 255, 255, 22), width=1)
-    for yy in (470, 490, 510, 528):
-        d.line((100, yy, 1100, yy), fill=(138, 160, 214, 18), width=1)
-    for xx in range(160, 1080, 80):
-        d.line((600, 415, xx, 540), fill=(138, 160, 214, 15), width=1)
-    d.line((82, 535, 1118, 535), fill=accent + (60,), width=2)
-    _text(d, (92, 258), "THE ARENA", 15, (148, 165, 205), 150, False, "lm")
-    d.ellipse((1081, 246, 1093, 258), fill=accent + (255,))
-    _text(d, (1110, 252), "ACTIVE", 13, (190, 202, 230), 70, False, "rm")
-
-    gap = 20
-    inner_w = 1010
-    tile_size = min(178, max(100, int((inner_w - gap * (max_cols - 1)) / max_cols)))
-    if len(rows) > 1:
-        available_height = arena[3] - arena[1] - 78 - 14 * (len(rows) - 1)
-        tile_size = min(tile_size, max(76, int(available_height / len(rows))))
-    row_heights = [tile_size for _ in rows]
-    total_h = sum(row_heights) + 14 * (len(rows) - 1)
-    row_y = arena[1] + 46 + max(0, (arena[3] - arena[1] - 60 - total_h) // 2)
-
-    # Tạo halo một lần rồi tái sử dụng cho mọi ô/frame để giảm thời gian render GIF.
-    tile_halo = Image.new("RGBA", (tile_size + 34, tile_size + 34), (0, 0, 0, 0))
-    halo_draw = ImageDraw.Draw(tile_halo)
-    halo_draw.rounded_rectangle((12, 12, tile_size + 21, tile_size + 21), radius=25,
-                                fill=accent + (66,))
-    tile_halo = tile_halo.filter(ImageFilter.GaussianBlur(13))
-
-    render_icon_cache = {}
-
-    def get_icon(symbol, target_size):
-        cache_key = (symbol, target_size)
-        if cache_key in render_icon_cache:
-            return render_icon_cache[cache_key]
-        try:
-            icon = _icon(symbol, target_size)
-            render_icon_cache[cache_key] = icon
-            return icon
-        except Exception:
-            # Fallback chữ để game vẫn hiển thị nếu emoji CDN đang lỗi.
-            fallback = Image.new("RGBA", (target_size, target_size), (0, 0, 0, 0))
-            fd = ImageDraw.Draw(fallback)
-            _text(fd, (target_size // 2, target_size // 2), str(symbol),
-                  max(18, target_size // 2), (255, 255, 255), target_size - 4)
-            render_icon_cache[cache_key] = fallback
-            return fallback
+    pool = list(pool)[:12]
 
     def frame(shown, step, done):
-        canvas = img.copy()
+        # Nền phẳng, ít chi tiết; điểm nhấn màu chỉ nằm ở viền và trạng thái.
+        canvas = Image.new("RGB", (W, H), (24, 27, 34))
         draw = ImageDraw.Draw(canvas)
-        y_cursor = row_y
-        for row_index, row in enumerate(rows):
-            row_w = len(row) * tile_size + max(0, len(row) - 1) * gap
-            x_cursor = (W - row_w) // 2
+        draw.rounded_rectangle((18, 18, W - 18, H - 18), radius=22,
+                               fill=(30, 34, 43), outline=accent, width=2)
+        _text(draw, (W // 2, 62), title.upper(), 34, (245, 247, 250), 850)
+        _text(draw, (W // 2, 101), section.upper(), 13, (160, 168, 180), 700, False)
+        gap = 16
+        max_w = 840
+        tile = min(150, max(76, int((max_w - gap * (max_cols - 1)) / max_cols)))
+        row_gap = 16
+        total_h = len(rows) * tile + max(0, len(rows) - 1) * row_gap
+        y0 = 145 + max(0, (350 - total_h) // 2)
+        icon_cache = {}
+        y = y0
+        for ri, row in enumerate(rows):
+            row_w = len(row) * tile + max(0, len(row) - 1) * gap
+            x0 = (W - row_w) // 2
             for i, char in enumerate(row):
-                x, y = x_cursor + i * (tile_size + gap), y_cursor
-                spinning = row_index == 0 and i in reels and i not in shown and not done
-                hidden = row_index > 0 and bool(pool) and not done
-
-                # Halo mềm tái sử dụng bên dưới từng ô.
-                canvas.alpha_composite(tile_halo, (x - 17, y - 17))
-                draw = ImageDraw.Draw(canvas)
-                draw.rounded_rectangle((x, y, x + tile_size, y + tile_size), radius=24,
-                                       fill=(21, 31, 62, 250),
-                                       outline=(accent[0], accent[1], accent[2], 235 if done else 165), width=3)
-                draw.rounded_rectangle((x + 6, y + 6, x + tile_size - 6, y + tile_size - 6),
-                                       radius=20, fill=(26, 39, 75, 170),
-                                       outline=(235, 242, 255, 58), width=1)
-                draw.rounded_rectangle((x + 12, y + 12, x + tile_size - 12, y + int(tile_size * .34)),
-                                       radius=14, fill=(255, 255, 255, 12))
-                draw.line((x + 20, y + 14, x + tile_size - 20, y + 14),
-                          fill=(255, 255, 255, 72), width=2)
-                draw.rounded_rectangle((x + 13, y + 13, x + 43, y + 34), radius=9,
-                                       fill=(7, 11, 25, 185))
-                _text(draw, (x + 28, y + 23), f"{row_index + 1:02d}-{i + 1:02d}", 11,
-                      (168, 184, 220), 27, False)
-
-                icon_size = int(tile_size * 0.66)
+                x, yy = x0 + i * (tile + gap), y
+                spinning = ri == 0 and i in reels and i not in shown and not done
+                hidden = ri > 0 and bool(pool) and not done
+                draw.rounded_rectangle((x, yy, x + tile, yy + tile), radius=16,
+                                       fill=(43, 48, 59), outline=(accent if done else (83, 91, 105)), width=2)
                 if hidden:
-                    _text(draw, (x + tile_size // 2, y + tile_size // 2 + 5), "?", int(tile_size * 0.64),
-                          (190, 202, 230), tile_size - 18)
+                    _text(draw, (x + tile // 2, yy + tile // 2), "?", tile // 2,
+                          (190, 196, 205), tile - 12)
                 else:
-                    symbol = char
-                    if spinning and pool:
-                        symbol = pool[(step * 3 + i + row_index) % len(pool)]
-                    icon_img = get_icon(symbol, icon_size)
-                    ix = x + (tile_size - icon_size) // 2
-                    iy = y + (tile_size - icon_size) // 2 + 8
-                    canvas.alpha_composite(icon_img, (ix, iy))
-                    draw = ImageDraw.Draw(canvas)
-                # Corner glints for a polished glass-panel effect.
-                draw.arc((x + 11, y + 11, x + 49, y + 49), 190, 270,
-                         fill=(255, 255, 255, 78), width=2)
-                draw.arc((x + tile_size - 49, y + tile_size - 49,
-                          x + tile_size - 11, y + tile_size - 11), 10, 90,
-                         fill=accent + (135,), width=2)
-            y_cursor += tile_size + 14
+                    symbol = pool[(step * 3 + i + ri) % len(pool)] if spinning and pool else char
+                    key = (symbol, int(tile * .62))
+                    if key not in icon_cache:
+                        try:
+                            icon_cache[key] = _icon(symbol, key[1])
+                        except Exception:
+                            icon_cache[key] = None
+                    icon = icon_cache[key]
+                    if icon is not None:
+                        if icon.mode != "RGBA":
+                            icon = icon.convert("RGBA")
+                        px = x + (tile - icon.width) // 2
+                        py = yy + (tile - icon.height) // 2
+                        canvas.paste(icon, (px, py), icon)
+                    else:
+                        _text(draw, (x + tile // 2, yy + tile // 2), str(symbol), tile // 2,
+                              (245, 247, 250), tile - 10)
+            y += tile + row_gap
 
-        draw = ImageDraw.Draw(canvas)
-        # Result ribbon with accent glow.
-        ribbon_glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        rg = ImageDraw.Draw(ribbon_glow)
-        rg.rounded_rectangle((150, 552, 1050, 635), radius=32, fill=accent + (54,))
-        ribbon_glow = ribbon_glow.filter(ImageFilter.GaussianBlur(17))
-        canvas = Image.alpha_composite(canvas, ribbon_glow)
-        draw = ImageDraw.Draw(canvas)
-        ribbon = (164, 562, 1036, 624)
-        draw.rounded_rectangle(ribbon, radius=25, fill=(17, 25, 51, 250),
-                               outline=accent + (255 if done else 180,), width=3)
-        draw.rounded_rectangle((ribbon[0] + 8, ribbon[1] + 7, ribbon[2] - 8, ribbon[3] - 7),
-                               radius=19, outline=(255, 255, 255, 30), width=1)
-        status = verdict if done else "ĐANG DIỄN RA  •  VÁN ĐẤU ĐANG ĐƯỢC XỬ LÝ"
-        _text(draw, (W // 2, 593), status, 29 if done else 22,
-              (255, 255, 255) if done else (189, 202, 229), 820)
-
-        # Hai bảng thông số được giữ tách bạch như HUD của game.
-        box_y1, box_y2 = 648, 724
-        for bx1, bx2 in ((60, 574), (626, 1140)):
-            draw.rounded_rectangle((bx1, box_y1, bx2, box_y2), radius=20,
-                                   fill=(19, 29, 55, 246), outline=(accent[0], accent[1], accent[2], 100), width=2)
-            draw.line((bx1 + 18, box_y1 + 9, bx2 - 18, box_y1 + 9),
-                      fill=accent + (150,), width=2)
-        _text(draw, (317, 665), "PLAYER / ENTRY", 13, (145, 164, 203), 460, False)
-        _text(draw, (317, 699), left or "PAC PLAYER", 22, (239, 243, 255), 470)
-        _text(draw, (883, 665), "PAYOUT / WALLET", 13, (145, 164, 203), 460, False)
-        _text(draw, (883, 699), right if done else "ĐANG TÍNH KẾT QUẢ", 22,
-              (239, 243, 255) if done else (180, 194, 224), 470)
-        draw = ImageDraw.Draw(canvas)
-        _text(draw, (W // 2, 742), "VETENT JR  •  PAC ARCADE  •  FAIR PLAY", 12,
-              (125, 140, 176), 520, False)
-        return canvas.convert("RGB")
+        # Nội dung kết quả và thông tin ngắn gọn, không dùng nhiều lớp HUD.
+        draw.rounded_rectangle((70, 475, W - 70, 535), radius=12,
+                               fill=(39, 44, 54), outline=accent, width=2)
+        status = verdict if done else "ĐANG XỬ LÝ..."
+        _text(draw, (W // 2, 505), status, 22 if done else 18,
+              (245, 247, 250), 820)
+        detail = "   •   ".join(x for x in (left, right if done else "") if x)
+        if detail:
+            _text(draw, (W // 2, 565), detail, 16, (184, 191, 201), 850, False)
+        return canvas
 
     out = io.BytesIO()
     if not reels:
         frame(set(), 0, True).save(out, format="PNG", optimize=True)
         return [], out.getvalue()
 
-    pool = list(pool)[:12]
     spins = []
     for n in range(len(order)):
         shown = set(order[:n])

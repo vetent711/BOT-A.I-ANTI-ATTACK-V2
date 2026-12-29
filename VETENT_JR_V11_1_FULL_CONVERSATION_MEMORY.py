@@ -9,6 +9,7 @@ import shutil
 import re
 import time
 import asyncio
+import gc
 import logging
 import sqlite3
 import threading
@@ -39,7 +40,7 @@ except ImportError as _memory_sync_import_error:
     MEMORY_SYNC_IMPORT_ERROR = _memory_sync_import_error
 
 # ============================================================
-# VETENT JR V18.2 CINEMATIC - TEXT AI + AUTO VOICE TTS + DM
+# VETENT JR V18.2 CINEMATIC - PAC SYSTEM MERGED + NO WEB + AUTO VOICE TTS + PATCH
 # discord.py 2.x
 # ============================================================
 
@@ -72,6 +73,11 @@ RAID_JOIN_LIMIT = 5
 RAID_TIME_WINDOW = 10.0
 # Khi có đợt join dồn dập: chỉ ban bot lạ, không ban người.
 MASS_MENTION_LIMIT = 5
+
+# Media-only flood protection: attachments, GIFs, stickers and forwarded snapshots.
+# Eight media-bearing messages in four seconds trigger the existing human-timeout / bot-ban policy.
+MEDIA_SPAM_COUNT = max(2, int(os.getenv("MEDIA_SPAM_COUNT", "8")))
+MEDIA_SPAM_WINDOW = max(0.5, float(os.getenv("MEDIA_SPAM_WINDOW", "4")))
 
 # Hình phạt cho người dùng thường (không ban).
 SPAM_TIMEOUT = timedelta(minutes=10)
@@ -329,6 +335,7 @@ bot = commands.Bot(command_prefix="!", intents=intents, help_command=None)
 
 message_tracker = defaultdict(deque)
 bot_message_tracker = defaultdict(deque)
+media_message_tracker = defaultdict(deque)
 external_bot_burst_tracker = defaultdict(deque)
 external_command_user_tracker = defaultdict(deque)
 webhook_message_tracker = defaultdict(deque)
@@ -361,6 +368,17 @@ def calculate_similarity(a: str, b: str) -> float:
     if not a or not b:
         return 0.0
     return SequenceMatcher(None, a, b).ratio()
+
+
+def has_media_payload(message: discord.Message, content: str = "") -> bool:
+    """True for messages carrying non-text media or forwarded message snapshots."""
+    return bool(
+        getattr(message, "attachments", None)
+        or getattr(message, "stickers", None)
+        or getattr(message, "sticker_items", None)
+        or getattr(message, "message_snapshots", None)
+        or (not content and getattr(message, "embeds", None))
+    )
 
 async def resolve_message_reference(message: discord.Message):
     """Resolve tin được reply; chỉ tin nhắn đã xác minh mới được dùng làm ngữ cảnh."""
@@ -1234,6 +1252,36 @@ async def on_message(message: discord.Message):
             pass
         return
 
+    # Separate media counter: text similarity cannot detect image/GIF/sticker/forward floods.
+    # Count messages that actually carry media; ordinary fast text chat keeps its existing policy.
+    if has_media_payload(message, content):
+        media_key = (guild.id, author.id)
+        media_events = media_message_tracker[media_key]
+        media_now = time.time()
+        media_events.append((media_now, message.channel.id, message.id))
+        while media_events and media_now - media_events[0][0] > MEDIA_SPAM_WINDOW:
+            media_events.popleft()
+
+        if len(media_events) >= MEDIA_SPAM_COUNT:
+            media_refs = list(dict.fromkeys(
+                (channel_id, message_id)
+                for _, channel_id, message_id in media_events
+            ))
+            media_count = len(media_refs)
+            media_events.clear()  # clear before awaiting Discord to prevent duplicate punishments
+            media_reason = (
+                f"ANTI-MEDIA-SPAM: {media_count} tin có ảnh/GIF/sticker/forward "
+                f"trong {MEDIA_SPAM_WINDOW:g} giây"
+            )
+            if author.bot:
+                await permanent_ban(
+                    guild, author, media_reason, spam_message_refs=media_refs
+                )
+            else:
+                await purge_exact_messages(guild, media_refs)
+                await timeout_offender(guild, author, SPAM_TIMEOUT, media_reason)
+            return
+
     # Người (không có quyền tag everyone / quản lý tin) tag hàng loạt: xóa tin + timeout.
     # Bot không bị ban/xóa chỉ vì một lần tag; bot chỉ bị ban khi spam.
     if not author.bot and (message.mention_everyone
@@ -1316,8 +1364,7 @@ async def on_message(message: discord.Message):
     history = tracker[key]
     now = time.time()
 
-    # Chỉ so sánh nội dung chữ thực tế. Tin chỉ có ảnh/file không được đưa
-    # vào cụm similarity vì tên file/kích thước không chứng minh ảnh giống nhau.
+    # Similarity comparison is text-only; media-bearing messages are counted separately above.
     tracked_text = content
     if tracked_text:
         history.append((now, tracked_text, message.id, message.channel.id))
@@ -1425,6 +1472,11 @@ async def restore_defend(guild: discord.Guild, reason: str = "Manual /undeffend"
     for channel_id, old_send, old_threads in rows:
         channel = guild.get_channel(channel_id)
         if channel is None:
+            # Deleted channel: its saved overwrite can no longer be restored.
+            db.execute(
+                "DELETE FROM lockdown_backup WHERE guild_id = ? AND channel_id = ?",
+                (guild.id, channel_id),
+            )
             continue
 
         try:
@@ -1446,6 +1498,9 @@ async def restore_defend(guild: discord.Guild, reason: str = "Manual /undeffend"
         except discord.HTTPException:
             failed += 1
             log.exception("Undeffend restore failed for channel %s", channel_id)
+        finally:
+            # Smooth out permission-overwrite requests across large servers.
+            await asyncio.sleep(0.15)
 
     for channel_id in restored_channel_ids:
         db.execute(
@@ -1484,6 +1539,10 @@ async def restore_defend(guild: discord.Guild, reason: str = "Manual /undeffend"
                 bad_channels.add(channel_id)
                 log.exception("Undeffend restore failed for channel %s", channel_id)
                 continue
+            finally:
+                # discord.py also handles server-provided Retry-After buckets;
+                # this small pacing reduces bursts when restoring many targets.
+                await asyncio.sleep(0.15)
         # Đã khôi phục, hoặc kênh/role không còn tồn tại: bỏ bản ghi.
         db.execute("DELETE FROM lockdown_overwrites WHERE guild_id=? AND channel_id=? AND target_id=?",
                    (guild.id, channel_id, target_id))
@@ -2053,6 +2112,8 @@ pac_king = ThreadSafeDB(sqlite3.connect(PAC_DB_PATH, isolation_level=None, check
 pac_king.execute("PRAGMA journal_mode=WAL")
 pac_king.execute("PRAGMA busy_timeout=10000")
 pac_king.execute("PRAGMA synchronous=NORMAL")
+pac_king.execute("PRAGMA cache_size=-4096")  # Giữ khoảng 4 MiB cache SQLite trong RAM.
+pac_king.execute("PRAGMA temp_store=MEMORY")
 pac_king.executescript("""
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, cash TEXT DEFAULT '0',
   xp TEXT DEFAULT '0', last_daily TEXT DEFAULT '', streak INTEGER DEFAULT 0,
@@ -2072,8 +2133,14 @@ CREATE TABLE IF NOT EXISTS pac_achievement_claim(uid INTEGER NOT NULL, key TEXT 
 CREATE TABLE IF NOT EXISTS pac_guilds(id INTEGER PRIMARY KEY AUTOINCREMENT, server_id INTEGER NOT NULL, name TEXT NOT NULL, leader INTEGER NOT NULL, created REAL NOT NULL, UNIQUE(server_id,name));
 CREATE TABLE IF NOT EXISTS pac_guild_members(guild_id INTEGER NOT NULL, uid INTEGER NOT NULL, joined REAL NOT NULL, PRIMARY KEY(guild_id,uid));
 CREATE TABLE IF NOT EXISTS pac_daily_activity(uid INTEGER NOT NULL, day TEXT NOT NULL, boss INTEGER DEFAULT 0, dungeon INTEGER DEFAULT 0, event INTEGER DEFAULT 0, PRIMARY KEY(uid,day));
+CREATE TABLE IF NOT EXISTS pac_boss_progress(uid INTEGER PRIMARY KEY, multiplier REAL NOT NULL DEFAULT 1.0);
 CREATE TABLE IF NOT EXISTS pac_daily_shop_purchase(uid INTEGER NOT NULL, day TEXT NOT NULL, slot INTEGER NOT NULL, PRIMARY KEY(uid,day,slot));
 CREATE TABLE IF NOT EXISTS pac_warnings(id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, moderator_id INTEGER NOT NULL, reason TEXT NOT NULL, created REAL NOT NULL);
+""")
+pac_king.executescript("""
+CREATE INDEX IF NOT EXISTS idx_pac_market_seller_created ON pac_market(seller, created DESC);
+CREATE INDEX IF NOT EXISTS idx_pac_guild_members_uid ON pac_guild_members(uid);
+CREATE INDEX IF NOT EXISTS idx_pac_warnings_guild_user_created ON pac_warnings(guild_id, user_id, created DESC);
 """)
 
 # Migrate legacy wallet/XP schemas safely. Some older databases may not have
@@ -2222,16 +2289,23 @@ EMOJI_URL = "https://cdn.jsdelivr.net/npm/emoji-datasource-twitter@15.1.2/img/tw
 ENEMY_ICONS = {"Slime": "🦠", "Dơi": "🦇", "Goblin": "👺", "Bộ xương": "💀", "Wolf": "🐺",
                "Orc": "👹", "Golem": "🗿", "Dragon": "🐲", "Demon": "😈"}
 _ICONS = {}
+_ICON_MISSING = set()
+_ICON_SIZED = {}
 _SLOT_ICONS = {}
+_SLOT_ICON_SIZED = {}
 _SLOT_SPRITE_FRAMES = {"🍒": 1, "🍋": 4, "🔔": 7, "⭐": 10, "💎": 13}
 _SLOT_ICON_PNG_B64 = {'🍒': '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', '🍋': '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', '🔔': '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', '⭐': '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', '💎': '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'}  # Embedded fallback: PAC SLOTS không phụ thuộc CDN/tệp ngoài.
 FRAME_MS = 60         # 60ms/frame: chuyển động mượt, ổn định trên Discord
-STAGE_SECONDS = 2.2
+STAGE_SECONDS = max(0.50, min(1.00, float(os.getenv("PAC_STAGE_SECONDS", "0.75"))))
 
 
 def _slot_icon(char, size):
-    """Lấy icon PAC SLOTS từ sprite đi kèm hoặc PNG nhúng sẵn; không gọi CDN."""
+    """Lấy icon PAC SLOTS từ sprite/PNG nhúng; cache luôn bản đã resize."""
     from PIL import Image
+    cache_key = (char, size)
+    cached = _SLOT_ICON_SIZED.get(cache_key)
+    if cached is not None:
+        return cached
     if char not in _SLOT_ICONS:
         icon = None
         sprite_path = os.path.join(_CARD_DIR, "pacspin.gif")
@@ -2247,7 +2321,6 @@ def _slot_icon(char, size):
             except Exception:
                 icon = None
         if icon is None:
-            # PNG được nhúng trong file Python, nên vẫn chạy khi Render không có pacspin.gif.
             raw = base64.b64decode(_SLOT_ICON_PNG_B64[char])
             icon = Image.open(io.BytesIO(raw)).convert("RGBA")
         _SLOT_ICONS[char] = icon.copy()
@@ -2255,6 +2328,7 @@ def _slot_icon(char, size):
     icon.thumbnail((size, size), Image.Resampling.LANCZOS)
     canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     canvas.alpha_composite(icon, ((size - icon.width) // 2, (size - icon.height) // 2))
+    _SLOT_ICON_SIZED[cache_key] = canvas
     return canvas
 
 ACCENTS = {C_WIN: (34, 197, 94), C_LOSE: (239, 68, 68), C_WARN: (245, 158, 11),
@@ -2273,25 +2347,40 @@ def _emoji_codes(char):
 
 
 def _icon(char, size):
+    """Tải icon tối đa một lần; cache ảnh resize để tăng tốc dựng GIF."""
     from PIL import Image
-    if char not in _ICONS:
+    cache_key = (char, size)
+    cached = _ICON_SIZED.get(cache_key)
+    if cached is not None:
+        return cached
+    if char not in _ICONS and char not in _ICON_MISSING:
         folder = os.path.join(_CARD_DIR, "emoji")
         os.makedirs(folder, exist_ok=True)
         for code in _emoji_codes(char):
             path = os.path.join(folder, code + ".png")
             if not os.path.exists(path):
                 try:
-                    with urllib.request.urlopen(EMOJI_URL.format(code), timeout=5) as r:
+                    with urllib.request.urlopen(EMOJI_URL.format(code), timeout=0.8) as r:
                         data = r.read()
-                except OSError:
+                except (OSError, TimeoutError):
                     continue
-                with open(path, "wb") as f:
-                    f.write(data)
-            _ICONS[char] = Image.open(path).convert("RGBA")
-            break
-        else:
-            raise RuntimeError(f"Không tải được icon {char!r}")
-    return _ICONS[char].resize((size, size), Image.LANCZOS)
+                try:
+                    with open(path, "wb") as f:
+                        f.write(data)
+                except OSError:
+                    pass
+            try:
+                _ICONS[char] = Image.open(path).convert("RGBA")
+                break
+            except (OSError, ValueError):
+                continue
+        if char not in _ICONS:
+            _ICON_MISSING.add(char)
+    if char not in _ICONS:
+        raise RuntimeError(f"Không tải được icon {char!r}")
+    resized = _ICONS[char].resize((size, size), Image.Resampling.LANCZOS)
+    _ICON_SIZED[cache_key] = resized
+    return resized
 
 
 def _plain(text):
@@ -2366,15 +2455,16 @@ def _render_slots_game(title, rows, verdict, color, left="", right="", pool=(), 
     if title == "PAC SLOTS" and len(order) == 3:
         # Một GIF duy nhất: ba ô dừng lần lượt, không thay attachment giữa chừng.
         frames = []
-        total_frames = 54
-        stop_at = {order[0]: 18, order[1]: 34, order[2]: 50}
+        # Giữ hiệu ứng dừng từng ô nhưng giảm số khung để dựng nhanh hơn.
+        total_frames = 24
+        stop_at = {order[0]: 8, order[1]: 16, order[2]: 22}
         for step in range(total_frames):
             shown = {idx for idx, stop in stop_at.items() if step >= stop}
             frames.append(frame(shown, step, False))
         frames.append(frame(set(order), 0, True))
         gif = io.BytesIO()
         frames[0].save(gif, format="GIF", save_all=True, append_images=frames[1:],
-                       duration=[FRAME_MS] * total_frames + [1000], loop=1,
+                       duration=[30] * total_frames + [1000], loop=1,
                        disposal=2, optimize=False)
         spins.append(gif.getvalue())
     else:
@@ -2502,15 +2592,23 @@ def render_cinematic_game(title, rows, verdict, color, left="", right="", pool=(
                                 fill=accent + (66,))
     tile_halo = tile_halo.filter(ImageFilter.GaussianBlur(13))
 
+    render_icon_cache = {}
+
     def get_icon(symbol, target_size):
+        cache_key = (symbol, target_size)
+        if cache_key in render_icon_cache:
+            return render_icon_cache[cache_key]
         try:
-            return _icon(symbol, target_size)
+            icon = _icon(symbol, target_size)
+            render_icon_cache[cache_key] = icon
+            return icon
         except Exception:
             # Fallback chữ để game vẫn hiển thị nếu emoji CDN đang lỗi.
             fallback = Image.new("RGBA", (target_size, target_size), (0, 0, 0, 0))
             fd = ImageDraw.Draw(fallback)
             _text(fd, (target_size // 2, target_size // 2), str(symbol),
                   max(18, target_size // 2), (255, 255, 255), target_size - 4)
+            render_icon_cache[cache_key] = fallback
             return fallback
 
     def frame(shown, step, done):
@@ -2824,23 +2922,82 @@ class Confirm(OwnerView):
     def __init__(self, owner_id, on_yes):
         super().__init__(owner_id)
         self.on_yes = on_yes
+        self.busy = False
+
+    async def interaction_check(self, i):
+        if i.user.id != self.owner_id:
+            await i.response.send_message("Nút này không phải của bạn!", ephemeral=True)
+            return False
+        if self.done:
+            return False
+        if self.busy:
+            await i.response.send_message("⏳ Giao dịch đang được xử lý, đợi một chút nhé.", ephemeral=True)
+            return False
+        return True
 
     @discord.ui.button(label="Đồng ý", style=discord.ButtonStyle.success)
     async def yes(self, i, _):
+        if self.done or self.busy:
+            if not i.response.is_done():
+                await i.response.send_message("⏳ Yêu cầu này đã được xử lý hoặc đang xử lý.", ephemeral=True)
+            return
+
+        # Lock synchronously before executing the callback or yielding to Discord.
+        self.busy = True
+        try:
+            result = self.on_yes()
+        except Exception:
+            self.busy = False
+            log.exception("PAC confirmation callback failed (owner=%s)", self.owner_id)
+            try:
+                await i.response.send_message(
+                    "❌ Giao dịch gặp lỗi và đã được hủy/rollback nếu đang trong transaction. Hãy thử lại.",
+                    ephemeral=True,
+                )
+            except discord.HTTPException:
+                log.exception("Could not report PAC confirmation failure")
+            return
+
+        # The economic callback has committed. Never permit it to run a second time,
+        # even if editing the original Discord message subsequently fails.
         self.done = True
         self.stop()
-        await i.response.edit_message(
-            content=None, embed=pac_card(title="✅ Đã xác nhận", text=self.on_yes(), color=C_WIN), view=None)
+        result_embed = pac_card(title="✅ Đã xác nhận", text=str(result), color=C_WIN)
+        try:
+            await i.response.edit_message(content=None, embed=result_embed, view=None)
+        except discord.HTTPException:
+            log.exception("PAC confirmation committed but message edit failed")
+            try:
+                if i.response.is_done():
+                    await i.followup.send(
+                        f"✅ Giao dịch đã được xử lý. Kết quả: {str(result)[:1500]}",
+                        ephemeral=True,
+                        allowed_mentions=NO_PING,
+                    )
+                else:
+                    await i.response.send_message(
+                        f"✅ Giao dịch đã được xử lý. Kết quả: {str(result)[:1500]}",
+                        ephemeral=True,
+                        allowed_mentions=NO_PING,
+                    )
+            except discord.HTTPException:
+                log.exception("Could not deliver PAC confirmation fallback")
 
     @discord.ui.button(label="Từ chối", style=discord.ButtonStyle.danger)
     async def no(self, i, _):
+        if self.done or self.busy:
+            if not i.response.is_done():
+                await i.response.send_message("⏳ Yêu cầu này đã được xử lý hoặc đang xử lý.", ephemeral=True)
+            return
+        self.busy = True
         self.done = True
         self.stop()
         await i.response.edit_message(
             content=None, embed=pac_card(title="❌ Đã từ chối", color=C_LOSE), view=None)
 
     async def on_timeout(self):
-        if self.message and not self.done:
+        if self.message and not self.done and not self.busy:
+            self.done = True
             await self.message.edit(
                 content=None, embed=pac_card(title="⌛ Hết thời gian", color=C_WARN), view=None)
 
@@ -3011,10 +3168,34 @@ class HighLow(OwnerView):
         self.cog.hl.pop(self.owner_id, None)
         add(self.owner_id, self.pot)
         self.accent = C_GOLD
-        e = self.embed(f"✅ Đã chốt thành công: **{self.pot:,} {CUR}**.")
+        self.last_result = f"✅ Đã chốt thành công: **{self.pot:,} {CUR}**."
+        e = self.embed(self.last_result)
         e.title = "💰  PAC HIGH • LOW — ĐÃ CHỐT"
         e.color = discord.Color.green()
         return e
+
+    async def _recover_display_after_http_error(self):
+        """Restore a usable/rendered board after an interaction response edit fails."""
+        if self.message is None:
+            return
+        try:
+            if self.done:
+                result = self.last_result or "Ván chơi đã kết thúc."
+                e = self.embed(result)
+                if "Sai dự đoán" in result:
+                    e.title = "🃏  PAC HIGH • LOW — KẾT THÚC"
+                    e.color = discord.Color.red()
+                elif "Đã chốt" in result:
+                    e.title = "💰  PAC HIGH • LOW — ĐÃ CHỐT"
+                    e.color = discord.Color.green()
+                await self.message.edit(embed=e, attachments=self.files(), view=None)
+            else:
+                e = self.embed(
+                    self.last_result + "\n⚠️ Discord gặp lỗi cập nhật giao diện; ván vẫn được giữ."
+                )
+                await self.message.edit(embed=e, attachments=self.files(), view=self)
+        except (discord.Forbidden, discord.HTTPException):
+            log.exception("Could not recover PAC High-Low message after Discord API failure")
 
     async def guess(self, i, higher):
         self.busy = True
@@ -3036,24 +3217,35 @@ class HighLow(OwnerView):
                 self.pot = int(self.pot * (1 + 0.95 * losses / wins))
                 msg = "✅ Dự đoán chính xác! Tiền thưởng đã tăng."
             else:
+                self.card, self.suit = new, new_suit
+                self.accent = C_LOSE
+                self.last_result = (
+                    f"💥 Sai dự đoán! Lá bài vừa lật là **{self.name(new)} {new_suit}**. "
+                    f"Bạn mất **{self.bet:,} {CUR}**."
+                )
                 self.done = True
                 self.stop()
                 self.cog.playing.discard(self.owner_id)
                 self.cog.hl.pop(self.owner_id, None)
-                self.card, self.suit = new, new_suit
-                self.accent = C_LOSE
-                e = self.embed(f"💥 Sai dự đoán! Lá bài vừa lật là **{self.name(new)} {new_suit}**. Bạn mất **{self.bet:,} {CUR}**.")
+                e = self.embed(self.last_result)
                 e.title = "🃏  PAC HIGH • LOW — KẾT THÚC"
                 e.color = discord.Color.red()
                 for child in self.children:
                     child.disabled = True
-                return await i.edit_original_response(embed=e, attachments=self.files(), view=self)
+                await i.edit_original_response(embed=e, attachments=self.files(), view=None)
+                return
             self.card, self.suit = new, new_suit
             self.last_result = msg
-            if self.pot >= MAX_BET * 10:
+            if self.pot >= 250_000:
                 e = self.pac_out()
-                return await i.edit_original_response(embed=e, attachments=self.files(), view=None)
+                await i.edit_original_response(embed=e, attachments=self.files(), view=None)
+                return
             await i.edit_original_response(embed=self.embed(), attachments=self.files(), view=self)
+        except discord.HTTPException:
+            # busy is released in finally; restore the board via the message endpoint.
+            # If the round already settled, render its recorded result without rerunning payout.
+            log.exception("PAC High-Low interaction update failed (owner=%s)", self.owner_id)
+            await self._recover_display_after_http_error()
         finally:
             if not self.done:
                 self.busy = False
@@ -3376,7 +3568,7 @@ class Pac(commands.Cog):
                     if not msg:
                         raise
                     break
-                await asyncio.sleep(4.0 if title == "PAC SLOTS" else max(STAGE_SECONDS, 3.5 / len(spins)))
+                await asyncio.sleep(0.80 if title == "PAC SLOTS" else max(STAGE_SECONDS, 0.75 / max(1, len(spins))))
             if msg:
                 try:
                     return await msg.edit(content=shown_note, attachments=[file(final, "png")],
@@ -3476,17 +3668,25 @@ class Pac(commands.Cog):
 
     async def gain_xp(self, m):
         # Mỗi tin nhắn hợp lệ trong server cộng đúng 2 XP.
+        # Một transaction ngắn + UPDATE RETURNING giảm truy vấn và tránh lost-update.
         xp = 2
-        current_xp = user(m.author.id)["xp"]
-        old = level_of(current_xp)[0]
-        pac_king.execute("UPDATE users SET xp=? WHERE id=?", (str(current_xp + xp), m.author.id))
-        guild_row = pac_king.execute("SELECT xp FROM guild_xp WHERE gid=? AND uid=?",
-                                     (m.guild.id, m.author.id)).fetchone()
-        guild_total = int(guild_row[0]) if guild_row else 0
-        pac_king.execute("INSERT INTO guild_xp(gid,uid,xp) VALUES(?,?,?) "
-                         "ON CONFLICT(gid,uid) DO UPDATE SET xp=excluded.xp",
-                         (m.guild.id, m.author.id, str(guild_total + xp)))
-        new = level_of(current_xp + xp)[0]
+        with pac_king.atomic():
+            pac_king.execute("INSERT OR IGNORE INTO users(id) VALUES(?)", (m.author.id,))
+            row = pac_king.execute(
+                "UPDATE users SET xp=CAST(COALESCE(xp,'0') AS INTEGER)+? "
+                "WHERE id=? RETURNING CAST(xp AS INTEGER)",
+                (xp, m.author.id),
+            ).fetchone()
+            current_xp = int(row[0]) if row else xp
+            pac_king.execute(
+                "INSERT INTO guild_xp(gid,uid,xp) VALUES(?,?,?) "
+                "ON CONFLICT(gid,uid) DO UPDATE SET "
+                "xp=CAST(COALESCE(guild_xp.xp,'0') AS INTEGER)+CAST(excluded.xp AS INTEGER)",
+                (m.guild.id, m.author.id, str(xp)),
+            )
+
+        old = level_of(max(0, current_xp - xp))[0]
+        new = level_of(current_xp)[0]
         if new <= old:
             return
 
@@ -3986,7 +4186,7 @@ class Pac(commands.Cog):
             ("📈 Tiến trình", "`pac profile` `pac inventory` `pac quest`\n`pac level [@ai]` `pac level on/off` `pac top [cash|level]`", False),
             ("💞 Xã hội", "`pac marry @ai` `pac divorce`\n`pac cookie @ai` `pac ship @ai`", False),
             ("🎉 Giải trí", "`pac 8b` `pac avatar` `pac gif` `pac pic` `pac define` `pac hug/slap/pat/dance @ai`\n`pac drake` `pac isthisa` `pac distractedbf` `pac spongebobchicken`\nLệnh tương tác: 30 giây dùng 1 lần", False),
-            ("🛠️ Khác", "`paccon give @ai <tiền>` • `xuanpac claim` (admin, 1 lần/ngày)", False)])
+            ("🛠️ Khác", "`paccon give @ai <tiền>` • `xuanpac claim` (admin, 1 lần/ngày; không còn lệnh cấp tiền)", False)])
 
     async def c_donate(self, m, args):
         await self.say(m, f"# 💵 {user(m.author.id)['cash']:,}\n{CUR}", title="👛 Ví PAC", color=C_GOLD,
@@ -4022,40 +4222,24 @@ class Pac(commands.Cog):
         )
         if not allowed:
             return await self.say(m, "⛔ Lệnh này chỉ admin/chủ server dùng được.", title=title, color=C_LOSE)
-
-        # Admin grant retained for the syntax requested for VETENT JR.
-        if len(args) == 3 and args[0] == "give":
-            who = self.target(m, args[1])
-            if not who or who.bot or not args[2].isdecimal() or len(args[2]) > 13:
-                return await self.say(m, "Dùng `xuanpac give @người_nhận <số_tiền>` (tối đa 1.000.000.000.000).",
-                                      title=title, color=C_WARN)
-            amount = int(args[2])
-            if amount <= 0 or amount > 10**12:
-                return await self.say(m, "Số tiền phải từ 1 đến 1.000.000.000.000.",
-                                      title=title, color=C_WARN)
-            balance = add(who.id, amount)
-            return await self.say(
-                m, f"🎁 Đã cấp **{amount:,} {CUR}** cho {who.mention}.",
-                title="✅ XUANPAC GIVE", color=C_GOLD,
-                fields=[("💳 Số dư người nhận", money(balance), False)], section="ADMIN"
-            )
-
-        # Keep the legacy daily self-claim command for existing servers.
         if args != ["claim"]:
             return await self.say(
-                m, "Dùng `xuanpac give @người_nhận <số_tiền>` hoặc `xuanpac claim`.",
+                m, "Lệnh cấp tiền `xuanpac give` đã bị gỡ. Bạn chỉ còn `xuanpac claim`.",
                 title=title, color=C_WARN
             )
         day = datetime.now(TZ).date().isoformat()
         with pac_transaction():
-            cur = pac_king.execute("INSERT OR IGNORE INTO owo_quest_claim VALUES(?,?,?)",
-                                   (m.author.id, day, "xuanpac"))
+            cur = pac_king.execute(
+                "INSERT OR IGNORE INTO owo_quest_claim VALUES(?,?,?)",
+                (m.author.id, day, "xuanpac"),
+            )
             claimed = cur.rowcount == 1
             if claimed:
                 add(m.author.id, 5000)
         if not claimed:
             return await self.say(m, "Hôm nay bạn đã nhận rồi.", title=title, color=C_WARN)
         await self.say(m, f"🎁 Bạn nhận {money(5000)}.", title=title, color=C_GOLD)
+
 
     async def c_daily(self, m, args):
         now = datetime.now(TZ)
@@ -4236,7 +4420,20 @@ class Pac(commands.Cog):
         self.playing.add(m.author.id)
         view = Blackjack(self, m.author.id, bet)
         if score(view.me) == 21:
-            return await m.channel.send(embed=view.finish(), allowed_mentions=NO_PING)
+            # finish() settles the payout and releases the play lock exactly once.
+            # Do not refund the stake if only the result-message delivery fails.
+            result_embed = view.finish()
+            try:
+                view.message = await m.channel.send(
+                    embed=result_embed, allowed_mentions=NO_PING
+                )
+            except discord.HTTPException:
+                log.exception("Natural Blackjack settled but channel result could not be sent")
+                try:
+                    await m.author.send(embed=result_embed)
+                except discord.HTTPException:
+                    log.exception("Could not DM natural Blackjack result to player %s", m.author.id)
+            return
         await self.open_game(m, view, bet, embed=view.embed(), view=view)
 
     async def c_hl(self, m, args):
@@ -4623,34 +4820,82 @@ class Pac(commands.Cog):
         return day,pac_king.execute("SELECT boss,dungeon,event FROM pac_daily_activity WHERE uid=? AND day=?",(uid,day)).fetchone()
 
     async def c_boss(self, m, args):
-        uid=m.author.id; day,row=await self._daily_activity(uid)
+        uid = m.author.id
+        day, _row = await self._daily_activity(uid)
         try:
             with pac_transaction():
                 claim = pac_king.execute(
-                    "UPDATE pac_daily_activity SET boss=1 WHERE uid=? AND day=? AND boss=0", (uid,day)
+                    "UPDATE pac_daily_activity SET boss=1 WHERE uid=? AND day=? AND boss=0",
+                    (uid, day),
                 )
                 if claim.rowcount != 1:
                     raise ValueError("Bạn đã đánh Boss hôm nay. Quay lại sau khi reset ngày!")
-                pet,bonus=fighter(uid)
-                power=40+bonus+random.randint(0,60)
-                potion=pac_king.execute("SELECT qty FROM items WHERE uid=? AND item=?",(uid,"🧪 Potion")).fetchone()
-                used_potion=bool(potion and potion[0]>0)
+
+                pac_king.execute(
+                    "INSERT OR IGNORE INTO pac_boss_progress(uid, multiplier) VALUES(?, 1.0)",
+                    (uid,),
+                )
+                progress = pac_king.execute(
+                    "SELECT multiplier FROM pac_boss_progress WHERE uid=?", (uid,)
+                ).fetchone()
+                boss_multiplier = max(1.0, float(progress[0] or 1.0))
+
+                pet, bonus = fighter(uid)
+                power = 40 + bonus + random.randint(0, 60)
+                potion = pac_king.execute(
+                    "SELECT qty FROM items WHERE uid=? AND item=?", (uid, "🧪 Potion")
+                ).fetchone()
+                used_potion = bool(potion and potion[0] > 0)
                 if used_potion:
-                    pac_king.execute("UPDATE items SET qty=qty-1 WHERE uid=? AND item=?",(uid,"🧪 Potion"))
-                    pac_king.execute("DELETE FROM items WHERE uid=? AND item=? AND qty<=0",(uid,"🧪 Potion"))
-                    power+=20
-                boss_hp=random.randint(80,300)
-                won=power>=boss_hp
-                reward=500+min(power,500)*4 if won else 100
-                add(uid,reward)
+                    pac_king.execute(
+                        "UPDATE items SET qty=qty-1 WHERE uid=? AND item=?", (uid, "🧪 Potion")
+                    )
+                    pac_king.execute(
+                        "DELETE FROM items WHERE uid=? AND item=? AND qty<=0", (uid, "🧪 Potion")
+                    )
+                    power += 20
+
+                base_boss_hp = random.randint(80, 300)
+                boss_hp = max(1, int(round(base_boss_hp * boss_multiplier)))
+                won = power >= boss_hp
+                reward = 500 + min(power, 500) * 4 if won else 100
+                add(uid, reward)
                 self.owo_stat(uid)
-                pac_king.execute("UPDATE owo_stats SET battles=battles+1,wins=wins+? WHERE uid=?",(int(won),uid))
+                pac_king.execute(
+                    "UPDATE owo_stats SET battles=battles+1,wins=wins+? WHERE uid=?",
+                    (int(won), uid),
+                )
+
+                if won:
+                    next_multiplier = boss_multiplier * 1.5
+                    pac_king.execute(
+                        "UPDATE pac_boss_progress SET multiplier=? WHERE uid=?",
+                        (next_multiplier, uid),
+                    )
+                else:
+                    next_multiplier = boss_multiplier
         except ValueError as exc:
-            return await self.say(m,str(exc),color=C_WARN)
-        hero=pet or "🧙"
-        await self.play(m,"PAC BOSS RAID",[[hero,"⚔️","🐲"]],"HẠ BOSS" if won else "BOSS QUÁ MẠNH",
-                        C_WIN if won else C_WARN,f"Sức mạnh {power} / {boss_hp}",f"Thưởng {reward:,}",
-                        note="🧪 Đã dùng Potion (+20)" if used_potion else None,section="BOSS")
+            return await self.say(m, str(exc), color=C_WARN)
+
+        hero = pet or "🧙"
+        next_boss_note = (
+            f"👑 Hạ boss thành công! Boss lần sau sẽ mạnh hơn 50% "
+            f"(hệ số x{next_multiplier:.2f})."
+            if won else
+            f"🛡️ Chưa hạ được boss. Sức mạnh boss lần sau giữ nguyên "
+            f"(hệ số x{next_multiplier:.2f})."
+        )
+        notes = [next_boss_note]
+        if used_potion:
+            notes.insert(0, "🧪 Đã dùng Potion (+20)")
+        await self.play(
+            m, "PAC BOSS RAID", [[hero, "⚔️", "🐲"]],
+            "HẠ BOSS" if won else "BOSS QUÁ MẠNH",
+            C_WIN if won else C_WARN,
+            f"Sức mạnh {power} / {boss_hp}", f"Thưởng {reward:,}",
+            note="\n".join(notes), section="BOSS",
+        )
+
 
     async def c_dungeon(self, m, args):
         uid=m.author.id; day,row=await self._daily_activity(uid)
@@ -5971,10 +6216,78 @@ class VetentVoice(commands.Cog):
             await self.say_text(ctx.channel, "Chưa đọc được (đang đọc câu khác hoặc TTS lỗi).")
 
 
+MEMORY_CLEANUP_INTERVAL = 30 * 60  # 30 phút
+memory_maintenance_task = None
+
+
+def _prune_pac_runtime_state(pac_cog):
+    """Xóa key cooldown đã hết hạn; không đụng vào lượt game còn đang chạy."""
+    if pac_cog is None:
+        return 0
+    now = time.monotonic()
+    removed = 0
+    for attr in ("cooldowns", "ready_at", "warned"):
+        mapping = getattr(pac_cog, attr, None)
+        if not isinstance(mapping, dict):
+            continue
+        expired = [key for key, deadline in mapping.items()
+                   if isinstance(deadline, (int, float)) and deadline <= now]
+        for key in expired:
+            mapping.pop(key, None)
+        removed += len(expired)
+    return removed
+
+
+def _collect_and_trim_memory():
+    """Thu gom object không còn tham chiếu và trả heap dư cho hệ điều hành khi hỗ trợ."""
+    collected = gc.collect()
+    trimmed = False
+    # Render chạy Linux/glibc; malloc_trim không có trên mọi hệ điều hành nên luôn optional.
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None)
+        malloc_trim = getattr(libc, "malloc_trim", None)
+        if malloc_trim is not None:
+            malloc_trim.argtypes = [ctypes.c_size_t]
+            malloc_trim.restype = ctypes.c_int
+            trimmed = bool(malloc_trim(0))
+    except (OSError, AttributeError, ImportError):
+        pass
+    return collected, trimmed
+
+
+async def _memory_maintenance_worker(client):
+    await client.wait_until_ready()
+    while not client.is_closed():
+        try:
+            await asyncio.wait_for(client.wait_until_closed(), timeout=MEMORY_CLEANUP_INTERVAL)
+            break
+        except asyncio.TimeoutError:
+            pass
+        try:
+            # Các dict cooldown thuộc event loop nên chỉ dọn ở chính luồng này.
+            removed = _prune_pac_runtime_state(client.get_cog("Pac"))
+            collected, trimmed = await asyncio.to_thread(_collect_and_trim_memory)
+            log.info(
+                "RAM maintenance complete: expired_keys=%d, gc_objects=%d, heap_trimmed=%s",
+                removed, collected, trimmed,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Periodic RAM maintenance failed; bot continues running")
+
+
 async def setup_hook():
+    global memory_maintenance_task
     await bot.add_cog(Pac(bot))
     await bot.add_cog(VetentAI(bot))
     await bot.add_cog(VetentVoice(bot))
+
+    if memory_maintenance_task is None or memory_maintenance_task.done():
+        memory_maintenance_task = asyncio.create_task(
+            _memory_maintenance_worker(bot), name="VETENT-RAM-Maintenance"
+        )
 
     # Drive backup là thành phần tùy chọn, không được phép làm bot chính dừng khởi động.
     if start_memory_sync is not None:

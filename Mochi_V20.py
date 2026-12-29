@@ -46,46 +46,38 @@ except ImportError as _memory_sync_import_error:
 
 # ---------- CONFIG ----------
 TOKEN = os.getenv("DISCORD_TOKEN")
-_DATABASE_PATH_ENV = os.getenv("DATABASE_PATH", "").strip()
-if _DATABASE_PATH_ENV:
-    DB_PATH = _DATABASE_PATH_ENV
-elif os.getenv("RENDER"):
-    # Render: default to the persistent-disk mount. The disk itself must be
-    # created in Render and mounted at /var/data for data to survive deploys.
-    DB_PATH = "/var/data/mochi.sqlite3"
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    # One-time, non-destructive migration from older local/default DB files.
-    if not os.path.exists(DB_PATH):
-        for _legacy_default_db_path in ("mochi.sqlite3", "mochi_jr.sqlite3"):
-            if os.path.isfile(_legacy_default_db_path):
-                try:
-                    with sqlite3.connect(_legacy_default_db_path, timeout=10) as _legacy_db, \
-                         sqlite3.connect(DB_PATH, timeout=10) as _new_db:
-                        _legacy_db.backup(_new_db)
-                    break
-                except sqlite3.Error:
-                    # Keep the original file untouched if migration fails.
-                    pass
-else:
-    DB_PATH = "mochi.sqlite3"
-    # One-time migration from the previous default database filename.
-    _legacy_default_db_path = "mochi_jr.sqlite3"
-    if not os.path.exists(DB_PATH) and os.path.isfile(_legacy_default_db_path):
-        try:
-            with sqlite3.connect(_legacy_default_db_path, timeout=10) as _legacy_db, \
-                 sqlite3.connect(DB_PATH, timeout=10) as _new_db:
-                _legacy_db.backup(_new_db)
-        except sqlite3.Error:
-            # Keep using the existing database if migration cannot be completed.
-            DB_PATH = _legacy_default_db_path
-PAC_DB_PATH = (
-    os.getenv("PAC_DB", "").strip()
-    or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "pac_king.db")
-)
-if os.path.abspath(DB_PATH) == os.path.abspath(PAC_DB_PATH):
+# SQLite files are stored inside the deployed project directory by default.
+# Relative values in Render Environment Variables are also resolved from this
+# directory, not from an unpredictable process working directory.
+PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _project_db_path(value: str, default_name: str) -> str:
+    value = (value or "").strip() or default_name
+    if os.path.isabs(value):
+        return os.path.abspath(value)
+    return os.path.abspath(os.path.join(PROJECT_DIR, value))
+
+
+DB_PATH = _project_db_path(os.getenv("DATABASE_PATH", ""), "mochi.sqlite3")
+PAC_DB_PATH = _project_db_path(os.getenv("PAC_DB", ""), "pac_king.db")
+
+if DB_PATH == PAC_DB_PATH:
     raise RuntimeError("DATABASE_PATH và PAC_DB phải trỏ tới hai file SQLite khác nhau.")
+
 for _database_file in (DB_PATH, PAC_DB_PATH):
-    os.makedirs(os.path.dirname(os.path.abspath(_database_file)), exist_ok=True)
+    os.makedirs(os.path.dirname(_database_file), exist_ok=True)
+
+# One-time, non-destructive migration from the previous main database name.
+_legacy_default_db_path = os.path.join(PROJECT_DIR, "mochi_jr.sqlite3")
+if not os.path.exists(DB_PATH) and os.path.isfile(_legacy_default_db_path):
+    try:
+        with sqlite3.connect(_legacy_default_db_path, timeout=10) as _legacy_db, \
+             sqlite3.connect(DB_PATH, timeout=10) as _new_db:
+            _legacy_db.backup(_new_db)
+    except sqlite3.Error:
+        # Keep the original database untouched if migration fails.
+        pass
 
 GLOBAL_WHITELIST_IDS = {
     int(x.strip())
@@ -142,36 +134,13 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s"
 )
 log = logging.getLogger("MOCHI")
-if os.getenv("RENDER") and not os.path.isabs(DB_PATH):
-    log.warning("DATABASE_PATH is relative; SQLite data may be lost on Render redeploy/restart. Set DATABASE_PATH=/var/data/mochi.sqlite3.")
-elif os.getenv("RENDER") and DB_PATH.startswith("/var/data/"):
-    log.info("SQLite main database path: %s (ensure a Render Persistent Disk is mounted at /var/data).", DB_PATH)
-
-# Preserve an older PAC wallet file when DATABASE_PATH is moved to a persistent disk.
-# An explicit PAC_DB always takes precedence and disables this automatic migration.
-_legacy_pac_path = os.path.abspath("pac_king.db")
-if (not os.getenv("PAC_DB", "").strip()
-        and os.path.abspath(PAC_DB_PATH) != _legacy_pac_path
-        and not os.path.exists(PAC_DB_PATH)
-        and os.path.isfile(_legacy_pac_path)):
-    _legacy_source = _legacy_target = None
-    try:
-        _legacy_source = sqlite3.connect(_legacy_pac_path, timeout=10)
-        _legacy_target = sqlite3.connect(PAC_DB_PATH, timeout=10)
-        _legacy_source.backup(_legacy_target)
-        log.info("Migrated existing PAC database to persistent path: %s", PAC_DB_PATH)
-    except sqlite3.Error:
-        log.exception("Could not migrate legacy PAC database; the original file was left untouched.")
-        try:
-            if os.path.exists(PAC_DB_PATH) and os.path.getsize(PAC_DB_PATH) == 0:
-                os.remove(PAC_DB_PATH)
-        except OSError:
-            pass
-    finally:
-        if _legacy_target is not None:
-            _legacy_target.close()
-        if _legacy_source is not None:
-            _legacy_source.close()
+log.info("SQLite main database: %s", DB_PATH)
+log.info("SQLite PAC database: %s", PAC_DB_PATH)
+if os.getenv("RENDER"):
+    log.warning(
+        "SQLite is stored in the Render project filesystem. Without a Persistent Disk, "
+        "data can be lost when the service is redeployed or its instance is replaced."
+    )
 
 # ---------- AI CONFIG ----------
 # GEMINI_API_KEYS accepts multiple keys separated by commas or newlines.

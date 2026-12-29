@@ -1,4 +1,4 @@
-/** VETENT JR private Google Drive backup bridge.
+/** Mochi private Google Drive backup bridge.
  * Deploy as Web App: Execute as Me. Store TOKEN and FOLDER_ID in Script Properties.
  * The Python bot encrypts snapshots before sending them; this script only stores ciphertext.
  */
@@ -22,7 +22,7 @@ function doPost(e) {
       const output = [];
       body.names.forEach(function(rawName) {
         const name = String(rawName || '');
-        if (!/^VETENT_JR_FULL_MEMORY_(LATEST|DAILY_\d{4}-\d{2}-\d{2}|MONTHLY_\d{4}-\d{2})\.vjm\.enc$/.test(name)) {
+        if (!/^Mochi_FULL_MEMORY_(LATEST|DAILY_\d{4}-\d{2}-\d{2}|MONTHLY_\d{4}-\d{2})\.vjm\.enc$/.test(name)) {
           throw new Error('Filename rejected');
         }
         const existing = folder.getFilesByName(name);

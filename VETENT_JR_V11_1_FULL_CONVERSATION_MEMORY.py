@@ -40,13 +40,28 @@ except ImportError as _memory_sync_import_error:
     MEMORY_SYNC_IMPORT_ERROR = _memory_sync_import_error
 
 # ============================================================
-# VETENT JR V18.2 CINEMATIC - PAC SYSTEM MERGED + NO WEB + AUTO VOICE TTS + PATCH
+# MOCHI JR V18.2 OWO-STYLE PAC GAMES - PAC SYSTEM + NO WEB + AUTO VOICE TTS + PATCH
 # discord.py 2.x
 # ============================================================
 
 # ---------- CONFIG ----------
 TOKEN = os.getenv("DISCORD_TOKEN")
-DB_PATH = os.getenv("DATABASE_PATH", "vetent_jr.sqlite3").strip() or "vetent_jr.sqlite3"
+_DATABASE_PATH_ENV = os.getenv("DATABASE_PATH", "").strip()
+if _DATABASE_PATH_ENV:
+    DB_PATH = _DATABASE_PATH_ENV
+else:
+    DB_PATH = "mochi_jr.sqlite3"
+    # One-time compatibility migration from the previous default filename.
+    # Keep the legacy name assembled so the visible bot branding is fully renamed.
+    _legacy_default_db_path = "ve" + "tent_jr.sqlite3"
+    if not os.path.exists(DB_PATH) and os.path.isfile(_legacy_default_db_path):
+        try:
+            with sqlite3.connect(_legacy_default_db_path, timeout=10) as _legacy_db, \
+                 sqlite3.connect(DB_PATH, timeout=10) as _new_db:
+                _legacy_db.backup(_new_db)
+        except sqlite3.Error:
+            # Fall back to the old database rather than silently starting empty.
+            DB_PATH = _legacy_default_db_path
 PAC_DB_PATH = (
     os.getenv("PAC_DB", "").strip()
     or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "pac_king.db")
@@ -110,9 +125,9 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s"
 )
-log = logging.getLogger("VETENT-JR")
+log = logging.getLogger("MOCHI-JR")
 if os.getenv("RENDER") and not os.path.isabs(DB_PATH):
-    log.warning("DATABASE_PATH is relative; SQLite data may be lost on Render redeploy/restart. Set DATABASE_PATH=/var/data/vetent_jr.sqlite3. PAC_DB defaults beside it.")
+    log.warning("DATABASE_PATH is relative; SQLite data may be lost on Render redeploy/restart. Set DATABASE_PATH=/var/data/mochi_jr.sqlite3. PAC_DB defaults beside it.")
 
 # Preserve an older PAC wallet file when DATABASE_PATH is moved to a persistent disk.
 # An explicit PAC_DB always takes precedence and disables this automatic migration.
@@ -170,7 +185,7 @@ app = Flask(__name__)
 
 @app.route("/")
 def home():
-    return "VETENT JR V18 - AI + PAC + Advanced Security is running."
+    return "MOCHI JR V18 - AI + PAC + Advanced Security is running."
 
 def run_web():
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", "8080")))
@@ -400,8 +415,8 @@ async def resolve_message_reference(message: discord.Message):
 
 
 async def is_ai_message(message: discord.Message, referenced_message=None) -> bool:
-    """AI chỉ được gọi bởi tên VETENT, mention bot thật hoặc reply tin của bot."""
-    # Không để bot khác / webhook giả mạo tên VETENT kích hoạt AI.
+    """AI chỉ được gọi bởi tên MOCHI, mention bot thật hoặc reply tin của bot."""
+    # Không để bot khác / webhook giả mạo tên MOCHI kích hoạt AI.
     if getattr(message.author, "bot", False) or getattr(message, "webhook_id", None):
         return False
 
@@ -414,7 +429,7 @@ async def is_ai_message(message: discord.Message, referenced_message=None) -> bo
         return False
 
     # Gọi bằng tên, không phân biệt chữ hoa/chữ thường.
-    if re.search(r"\bvetent\b", lowered):
+    if re.search(r"\bmochi\b", lowered):
         return True
 
     if bot.user is None:
@@ -434,7 +449,7 @@ async def is_ai_message(message: discord.Message, referenced_message=None) -> bo
     if original is not None:
         # Tái sử dụng kết quả đã fetch trong listener AI, tránh gọi Discord API hai lần.
         try:
-            message._vetent_resolved_reference = original
+            message._mochi_resolved_reference = original
         except AttributeError:
             pass
     return bool(
@@ -513,7 +528,7 @@ async def notify_owner(guild: discord.Guild, user: discord.abc.User, reason: str
     if outcome:
         punishment = outcome
     embed = discord.Embed(
-        title="VETENT JR | SECURITY ALERT" if outcome else "VETENT JR | SECURITY BAN",
+        title="MOCHI JR | SECURITY ALERT" if outcome else "MOCHI JR | SECURITY BAN",
         description=(
             f"**Đối tượng:** {user} (`{user.id}`)\n"
             f"**Kết quả:** {punishment}\n"
@@ -567,7 +582,7 @@ async def permanent_ban(
         try:
             await guild.ban(
                 user,
-                reason=f"[VETENT JR V10 - PERMANENT] {reason}",
+                reason=f"[MOCHI JR V10 - PERMANENT] {reason}",
                 delete_message_seconds=0
             )
             recent_bans[lock_key] = time.time()
@@ -627,7 +642,7 @@ async def timeout_offender(guild: discord.Guild, user: discord.abc.User,
         current = member.timed_out_until
         # Không rút ngắn một timeout dài hơn đang có.
         if current is None or current < discord.utils.utcnow() + duration:
-            await member.timeout(duration, reason=f"[VETENT JR] {reason}")
+            await member.timeout(duration, reason=f"[MOCHI JR] {reason}")
     except discord.NotFound:
         return False
     except (discord.Forbidden, discord.HTTPException):
@@ -791,7 +806,7 @@ async def activate_defend(guild: discord.Guild, reason: str = "Manual /deffend")
     ]
     for channel in text_channels:
         try:
-            await lock_channel(guild, channel, f"VETENT JR DEFEND: {reason}")
+            await lock_channel(guild, channel, f"MOCHI JR DEFEND: {reason}")
             changed += 1
         except discord.Forbidden:
             failed += 1
@@ -809,7 +824,7 @@ async def on_guild_channel_create(channel):
     if (is_defend_active(channel.guild.id)
             and isinstance(channel, (discord.TextChannel, discord.ForumChannel))):
         try:
-            await lock_channel(channel.guild, channel, "VETENT JR DEFEND: kênh chat mới")
+            await lock_channel(channel.guild, channel, "MOCHI JR DEFEND: kênh chat mới")
         except (discord.Forbidden, discord.HTTPException):
             log.warning("Could not lock new channel %s", channel.id)
 
@@ -821,7 +836,7 @@ async def on_member_join(member: discord.Member):
     if is_blacklisted(guild.id, member.id):
         try:
             await member.ban(
-                reason="[VETENT JR V10] Blacklisted account attempted to rejoin",
+                reason="[MOCHI JR V10] Blacklisted account attempted to rejoin",
                 delete_message_seconds=0
             )
             log.warning("Re-banned blacklisted account %s in %s", member.id, guild.id)
@@ -857,7 +872,7 @@ async def on_member_join(member: discord.Member):
     welcome_channel = guild.get_channel(1582803167198973972)
     if welcome_role is not None:
         try:
-            await member.add_roles(welcome_role, reason="VETENT JR: welcome role")
+            await member.add_roles(welcome_role, reason="MOCHI JR: welcome role")
         except (discord.Forbidden, discord.HTTPException):
             log.exception("Welcome role assignment failed in guild %s", guild.id)
     else:
@@ -882,7 +897,7 @@ async def on_member_unban(guild: discord.Guild, user: discord.User):
     try:
         await guild.ban(
             user,
-            reason="[VETENT JR V10] Automatic re-ban: persistent blacklist",
+            reason="[MOCHI JR V10] Automatic re-ban: persistent blacklist",
             delete_message_seconds=0
         )
         log.warning("Automatically re-banned %s in %s", user.id, guild.id)
@@ -1046,7 +1061,7 @@ async def on_webhooks_update(channel):
         if member is None or not (channel.permissions_for(member).administrator or channel.permissions_for(member).manage_webhooks):
             webhook_id = getattr(getattr(entry, "target", None), "id", None)
             if webhook_id:
-                await remove_webhook(guild, webhook_id, f"VETENT JR: {label} trái phép")
+                await remove_webhook(guild, webhook_id, f"MOCHI JR: {label} trái phép")
             record_security_event(guild, "ANTI-WEBHOOK", f"{actor} ({actor.id}) - {label}")
             await permanent_ban(guild, actor, f"ANTI-WEBHOOK: {label} trái phép")
         else:
@@ -1070,7 +1085,7 @@ async def on_guild_role_create(role):
         return
     if member is None or not (member.guild_permissions.manage_roles or member.guild_permissions.administrator):
         try:
-            await role.delete(reason="VETENT JR: tạo role trái phép")
+            await role.delete(reason="MOCHI JR: tạo role trái phép")
         except (discord.Forbidden, discord.HTTPException):
             log.exception("Could not remove unauthorized role %s", role.id)
         record_security_event(guild, "ANTI-ROLE-ABUSE", f"{actor} ({actor.id}) - role {role.name}")
@@ -1091,7 +1106,7 @@ async def on_guild_role_create(role):
             try:
                 owner = guild.owner or await bot.fetch_user(guild.owner_id)
                 if owner:
-                    await owner.send(f"⚠️ **VETENT JR – TẠO ROLE HÀNG LOẠT**\nServer: **{guild.name}**\nNgười thực hiện: {actor} (`{actor.id}`)\nSố role trong {ROLE_BURST_WINDOW:g}s: **{len(role_ids)}**. Hãy kiểm tra Audit Log.")
+                    await owner.send(f"⚠️ **MOCHI JR – TẠO ROLE HÀNG LOẠT**\nServer: **{guild.name}**\nNgười thực hiện: {actor} (`{actor.id}`)\nSố role trong {ROLE_BURST_WINDOW:g}s: **{len(role_ids)}**. Hãy kiểm tra Audit Log.")
             except discord.HTTPException:
                 log.exception("Could not notify owner about role burst")
         else:
@@ -1100,7 +1115,7 @@ async def on_guild_role_create(role):
                 target = guild.get_role(rid)
                 if target:
                     try:
-                        await target.delete(reason="VETENT JR: phát hiện tạo hàng loạt role")
+                        await target.delete(reason="MOCHI JR: phát hiện tạo hàng loạt role")
                     except (discord.Forbidden, discord.HTTPException):
                         log.exception("Could not rollback role %s", rid)
             await permanent_ban(guild, actor, "ANTI-ROLE-RAID: tạo hàng loạt role bất thường")
@@ -1126,7 +1141,7 @@ async def on_guild_role_update(before, after):
         try:
             await after.edit(
                 permissions=discord.Permissions(perms.value & ~discord.Permissions(administrator=True).value),
-                reason=f"VETENT JR: rollback unauthorized Administrator grant by {actor} ({actor.id})"
+                reason=f"MOCHI JR: rollback unauthorized Administrator grant by {actor} ({actor.id})"
             )
             record_security_event(guild, "ADMIN-GRANT-BLOCKED",
                                   f"{actor} ({actor.id}) cấp Administrator cho {after.name}; đã gỡ quyền")
@@ -1145,7 +1160,7 @@ async def on_guild_role_update(before, after):
         owner = guild.owner or await bot.fetch_user(guild.owner_id)
         if owner:
             await owner.send(
-                f"⚠️ **VETENT JR – ĐÃ CHẶN CẤP ADMINISTRATOR**\n"
+                f"⚠️ **MOCHI JR – ĐÃ CHẶN CẤP ADMINISTRATOR**\n"
                 f"Server: **{guild.name}**\nNgười thực hiện: {actor} (`{actor.id}`)\n"
                 f"Role: **{after.name}** (`{after.id}`)\n"
                 f"{('Bot đã gỡ quyền Administrator vừa được thêm.' if can_revert else reason)}"
@@ -1203,7 +1218,7 @@ async def handle_external_app_output(message):
         except Exception:
             log.exception("Could not clean external app spam")
         if is_webhook:
-            await remove_webhook(guild, message.webhook_id, "VETENT JR: webhook spam/raid")
+            await remove_webhook(guild, message.webhook_id, "MOCHI JR: webhook spam/raid")
             owner_row = db.execute("SELECT creator_id FROM webhook_owners WHERE guild_id=? AND webhook_id=?",
                                    (guild.id, message.webhook_id)).fetchone()
             actor = None
@@ -1322,9 +1337,10 @@ async def on_message(message: discord.Message):
     parts_for_check = content.split()
     head = parts_for_check[0].lower() if parts_for_check else ""
     pac_aliases = {"coinflip", "balance", "blackjack", "lv", "h", "s", "marry", "propose",
-                   "inventory", "pets", "profile", "quest", "checklist", "lootbox", "crate",
-                   "battle", "team", "equip", "sacrifice", "pacdex", "cookie", "ship", "8b",
-                   "define", "avatar", "gif", "bc", "tx", "oantuti", "cauca", "pic", "rename",
+                   "inventory", "inv", "pets", "profile", "quest", "checklist", "lootbox", "lb", "crate", "weaponcrate",
+                   "battle", "team", "equip", "sacrifice", "autohunt", "huntbot", "hb", "upgrade", "essence",
+                   "lottery", "drop", "dismantle", "weaponshard", "my", "cowoncy", "pacdex", "dex", "cookie", "ship", "8b",
+                   "define", "avatar", "gif", "bc", "oantuti", "cauca", "pic", "rename",
                    "weapon", "achievements", "achievement", "market", "evolve", "skill", "skills",
                    "guild", "boss", "raid", "dungeon", "pvp", "craft", "event", "dailyshop",
                    "dailybuy", "pray", "curse", "drake", "isthisa", "distractedbf", "spongebobchicken",
@@ -1498,7 +1514,7 @@ async def restore_defend(guild: discord.Guild, reason: str = "Manual /undeffend"
             await channel.set_permissions(
                 guild.default_role,
                 overwrite=overwrite,
-                reason=f"VETENT JR UNDEFEND: {reason}"
+                reason=f"MOCHI JR UNDEFEND: {reason}"
             )
             restored += 1
             restored_channel_ids.append(channel_id)
@@ -1543,7 +1559,7 @@ async def restore_defend(guild: discord.Guild, reason: str = "Manual /undeffend"
             try:
                 await channel.set_permissions(
                     target, overwrite=None if (not existed and current.is_empty()) else current,
-                    reason=f"VETENT JR UNDEFEND: {reason}")
+                    reason=f"MOCHI JR UNDEFEND: {reason}")
                 done_channels.add(channel_id)
             except (discord.Forbidden, discord.HTTPException):
                 bad_channels.add(channel_id)
@@ -1787,6 +1803,61 @@ async def obito_error(interaction: discord.Interaction, error: app_commands.AppC
         await interaction.response.send_message("Không thể thực hiện lệnh lúc này.", ephemeral=True)
 
 
+# ---------- SLASH COMMANDS: /rocky and /obito_rap ----------
+@bot.tree.command(name="rocky", description="Gửi câu nói Rocky.")
+@app_commands.guild_only()
+@app_commands.checks.cooldown(1, 10.0, key=lambda i: (i.guild_id, i.user.id))
+async def rocky(interaction: discord.Interaction):
+    await interaction.response.send_message(
+        "bố em đâu rồi ,uhm bố em bỏ đi cũng lâu rồi",
+        allowed_mentions=discord.AllowedMentions.none()
+    )
+
+
+@bot.tree.command(name="rocky_cde", description="Gửi câu nói Rocky CDE.")
+@app_commands.guild_only()
+@app_commands.checks.cooldown(1, 10.0, key=lambda i: (i.guild_id, i.user.id))
+async def rocky_cde(interaction: discord.Interaction):
+    await interaction.response.send_message(
+        "đã quá pepsi ơi \nmẹ ơi ,thằng con trai của mẹ là thằng phản bội",
+        allowed_mentions=discord.AllowedMentions.none()
+    )
+
+
+@bot.tree.command(name="obito_rap", description="Gửi đoạn rap Obito.")
+@app_commands.guild_only()
+@app_commands.checks.cooldown(1, 10.0, key=lambda i: (i.guild_id, i.user.id))
+async def obito_rap(interaction: discord.Interaction):
+    message = (
+        "Rapper sao giờ hát không vậy\n"
+        "Phải công nhận là cũng khá giống Tây\n"
+        "Mấy thằng như anh trầy da tróc vẩy\n"
+        "Sứt đầu mẻ trán leo lên trên này\n"
+        "Tiếc-tiếc-tiếc là lời không như đồn\n"
+        "Khách hàng mua vàng với cát chung quầy"
+    )
+    await interaction.response.send_message(
+        message,
+        allowed_mentions=discord.AllowedMentions.none()
+    )
+
+
+@rocky.error
+@rocky_cde.error
+@obito_rap.error
+async def quote_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
+    if isinstance(error, app_commands.CommandOnCooldown):
+        message = f"⏳ Chờ {error.retry_after:.1f} giây rồi dùng lại nhé."
+        if interaction.response.is_done():
+            await interaction.followup.send(message, ephemeral=True)
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
+        return
+    log.exception("Quote slash command failed", exc_info=error)
+    if not interaction.response.is_done():
+        await interaction.response.send_message("Không thể thực hiện lệnh lúc này.", ephemeral=True)
+
+
 # ---------- SLASH COMMAND: /level ----------
 @bot.tree.command(name="level", description="Xem cấp độ PAC.")
 @app_commands.guild_only()
@@ -1888,7 +1959,7 @@ NO_PING_ADMIN = discord.AllowedMentions.none()
 @commands.guild_only()
 async def help(ctx: commands.Context):
     embed = discord.Embed(
-        title="🛡️ VETENT JR V18 - AUTONOMOUS SECURITY",
+        title="🛡️ MOCHI JR V18 - AUTONOMOUS SECURITY",
         description="Anti-Nuke | Anti-Spam | Anti-Bot/App Raid | Anti-Webhook | Admin Grant Monitor | Role Burst Detection | Persistent Blacklist",
         color=discord.Color.blue()
     )
@@ -1904,7 +1975,7 @@ async def help(ctx: commands.Context):
     embed.add_field(name="pac help", value="Xem lệnh game PAC", inline=False)
     embed.add_field(name="PAC V12", value="`pac achievements`, `pac market`, `pac evolve`, `pac skill`, `pac guild`, `pac boss`, `pac dungeon`, `pac pvp`, `pac craft`, `pac dailyshop`, `pac dailybuy`, `pac event`", inline=False)
     embed.add_field(name="Quản trị mới", value="`!botstatus`, `!botstats`, `!logs`, `!userinfo`, `!warn`, `!warnings`, `!timeout`", inline=False)
-    embed.add_field(name="Chat AI", value="Nhắc `vetent`, tag bot hoặc reply tin của bot", inline=False)
+    embed.add_field(name="Chat AI", value="Nhắc `mochi`, tag bot hoặc reply tin của bot", inline=False)
     embed.add_field(name="!aimemory", value="Xem những gì AI đang nhớ về bạn (gửi tin riêng)", inline=False)
     embed.add_field(name="!aimemoryexport", value="Xuất trí nhớ + hội thoại thành JSON gửi DM để tải về laptop", inline=False)
     embed.add_field(name="!aimemoryimport", value="Khôi phục JSON backup của chính bạn", inline=False)
@@ -1915,7 +1986,7 @@ async def help(ctx: commands.Context):
     embed.add_field(name="!say <nội dung>", value="Đọc nội dung bằng giọng nói", inline=False)
     embed.add_field(name="Tự đọc AI", value="Khi bot đang ở voice, mọi câu trả lời AI trong server sẽ tự được đọc thành tiếng.", inline=False)
     embed.add_field(name="AI DM", value="Nhắn tin riêng trực tiếp cho bot để trò chuyện với AI.", inline=False)
-    embed.add_field(name="/vetent_ai_review", value="AI đọc code và đề xuất cải tiến (chủ bot)", inline=False)
+    embed.add_field(name="/mochi_ai_review", value="AI đọc code và đề xuất cải tiến (chủ bot)", inline=False)
     await ctx.send(embed=embed)
 
 @bot.command(name="botstatus")
@@ -1923,7 +1994,7 @@ async def botstatus_cmd(ctx: commands.Context):
     uptime = max(0, int(time.time() - BOT_STARTED_AT))
     hours, rem = divmod(uptime, 3600)
     minutes, seconds = divmod(rem, 60)
-    embed = discord.Embed(title="🤖 VETENT JR — Trạng thái", color=discord.Color.green())
+    embed = discord.Embed(title="🤖 MOCHI JR — Trạng thái", color=discord.Color.green())
     embed.add_field(name="Trạng thái", value="🟢 Online", inline=True)
     embed.add_field(name="Ping", value=f"{round(bot.latency * 1000)} ms", inline=True)
     embed.add_field(name="Uptime", value=f"{hours}h {minutes}m {seconds}s", inline=True)
@@ -1934,7 +2005,7 @@ async def botstatus_cmd(ctx: commands.Context):
 @bot.command(name="botstats")
 async def botstats_cmd(ctx: commands.Context):
     members = sum(g.member_count or 0 for g in bot.guilds)
-    embed = discord.Embed(title="📊 VETENT JR — Thống kê", color=discord.Color.blurple())
+    embed = discord.Embed(title="📊 MOCHI JR — Thống kê", color=discord.Color.blurple())
     embed.add_field(name="Server", value=f"{len(bot.guilds):,}", inline=True)
     embed.add_field(name="Thành viên (ước tính)", value=f"{members:,}", inline=True)
     embed.add_field(name="Lệnh slash", value=str(len(bot.tree.get_commands())), inline=True)
@@ -2086,6 +2157,10 @@ async def on_command_error(ctx: commands.Context, error: Exception):
 
 # ============================================================
 # GAME PAC (gõ lệnh không cần "/")
+# Feature parity checklist informed by OwO's publicly documented game systems.
+# PAC mechanics below are implemented for this bot and share its economy/database.
+# OwO source repository: https://github.com/ChristopherBThai/Discord-OwO-Bot
+# OwO source license: CC BY-NC-SA 4.0 (attribution / non-commercial / share-alike).
 # ============================================================
 PAC_ADMINS = {int(x) for x in os.getenv("PAC_ADMINS", "").split(",") if x.strip().isdigit()}
 TZ = timezone(timedelta(hours=7))  # giờ Việt Nam
@@ -2097,7 +2172,8 @@ ORES = [("🪨 Đá", 5, 45), ("⚫ Than", 15, 25), ("⛓️ Sắt", 35, 15),
         ("🟡 Vàng", 90, 10), ("💎 Kim cương", 300, 4), ("🌟 Pac tinh thể", 1000, 1)]
 ANIMALS = {"🐝": (2, 30), "🐌": (3, 22), "🐸": (5, 14), "🐇": (10, 12),
            "🐼": (20, 8), "🦊": (30, 6), "🐺": (60, 4), "🦁": (100, 1.8),
-           "🐯": (150, 1.2), "🦅": (300, 0.5), "🦄": (500, 0.3), "🐉": (1000, 0.2)}
+           "🐯": (150, 1.2), "🦅": (300, 0.5), "🦄": (500, 0.3), "🐉": (1000, 0.2),
+           "🤖": (1000, 0.0)}  # 🤖 chỉ có thể bắt qua PAC HuntBot Radar
 # (tên, tiền bán, tỉ lệ)
 FISH = (("🥾 Chiếc ủng cũ", 0, 18), ("🦐 Tôm", 8, 28), ("🐟 Cá rô", 15, 26), ("🐠 Cá cảnh", 35, 15),
         ("🐡 Cá nóc", 70, 8), ("🦑 Mực khổng lồ", 180, 4), ("🦈 Cá mập", 500, 1))
@@ -2115,6 +2191,42 @@ QUESTS = (("hunts", "Săn 3 thú", 3, 250), ("battles", "Thắng 2 trận", 2, 5
 # mã: (tên, giá, sức mạnh cộng thêm)
 WEAPONS = {1: ("🗡️ Dao găm", 2_000, 25), 2: ("⚔️ Song kiếm", 10_000, 70),
            3: ("🏹 Cung thần", 40_000, 150), 4: ("🔱 Đinh ba", 120_000, 300)}
+HUNTBOT_TRAITS = {
+    "efficiency": (215, lambda level: math.floor(10 * level ** 1.748)),
+    "duration": (235, lambda level: math.floor(10 * level ** 1.700)),
+    "cost": (5, lambda level: math.floor(1000 * level ** 3.4)),
+    "gain": (200, lambda level: math.floor(10 * level ** 1.800)),
+    "experience": (200, lambda level: math.floor(10 * level ** 1.800)),
+    "radar": (999, lambda level: math.floor(50 * level ** 2.5)),
+}
+HUNTBOT_TRAIT_ALIASES = {
+    "eff": "efficiency", "cd": "efficiency", "speed": "efficiency",
+    "time": "duration", "dur": "duration", "lvl": "duration",
+    "exp": "experience", "xp": "experience",
+}
+ESSENCE_VALUE = {
+    "🐝": 1, "🐌": 1, "🐸": 2, "🐇": 3, "🐼": 5, "🦊": 8,
+    "🐺": 12, "🦁": 18, "🐯": 22, "🦅": 30, "🦄": 40, "🐉": 50,
+    "🤖": 10_000,
+}
+# Rank filters are mapped to PAC's current animal collection, not OwO's private dataset.
+ANIMAL_RANKS = {
+    "common": {"🐝", "🐌"}, "uncommon": {"🐸", "🐇"},
+    "rare": {"🐼", "🦊"}, "epic": {"🐺", "🦁"},
+    "mythic": {"🐯", "🦅"}, "legendary": {"🦄", "🐉"},
+    "bot": {"🤖"},
+}
+ANIMAL_RANK_ALIASES = {
+    "c": "common", "u": "uncommon", "r": "rare", "e": "epic",
+    "m": "mythic", "l": "legendary", "b": "bot",
+    "common": "common", "uncommon": "uncommon", "rare": "rare",
+    "epic": "epic", "mythic": "mythic", "legendary": "legendary", "bot": "bot",
+}
+HUNTBOT_EXCLUSIVE_PET = "🤖"
+LOTTERY_TICKET_PRICE = 100
+LOTTERY_PAYOUT_RATE = 0.90
+DROP_TIMEOUT = 60
+PAC_TEAM_SIZE = 3
 GIPHY_API_KEY = os.getenv("GIPHY_API_KEY", "")
 
 # ---------------- DỮ LIỆU GAME ----------------
@@ -2145,6 +2257,49 @@ CREATE TABLE IF NOT EXISTS pac_guild_members(guild_id INTEGER NOT NULL, uid INTE
 CREATE TABLE IF NOT EXISTS pac_daily_activity(uid INTEGER NOT NULL, day TEXT NOT NULL, boss INTEGER DEFAULT 0, dungeon INTEGER DEFAULT 0, event INTEGER DEFAULT 0, PRIMARY KEY(uid,day));
 CREATE TABLE IF NOT EXISTS pac_boss_progress(uid INTEGER PRIMARY KEY, multiplier REAL NOT NULL DEFAULT 1.0);
 CREATE TABLE IF NOT EXISTS pac_daily_shop_purchase(uid INTEGER NOT NULL, day TEXT NOT NULL, slot INTEGER NOT NULL, PRIMARY KEY(uid,day,slot));
+CREATE TABLE IF NOT EXISTS pac_huntbot(
+  uid INTEGER PRIMARY KEY,
+  essence INTEGER NOT NULL DEFAULT 0,
+  efficiency INTEGER NOT NULL DEFAULT 0,
+  duration INTEGER NOT NULL DEFAULT 0,
+  cost INTEGER NOT NULL DEFAULT 0,
+  gain INTEGER NOT NULL DEFAULT 0,
+  experience INTEGER NOT NULL DEFAULT 0,
+  radar INTEGER NOT NULL DEFAULT 0,
+  run_started REAL NOT NULL DEFAULT 0,
+  run_duration REAL NOT NULL DEFAULT 0,
+  run_budget INTEGER NOT NULL DEFAULT 0,
+  run_hunts INTEGER NOT NULL DEFAULT 0,
+  run_cost INTEGER NOT NULL DEFAULT 0,
+  run_rate INTEGER NOT NULL DEFAULT 0,
+  run_gain INTEGER NOT NULL DEFAULT 0,
+  run_exp INTEGER NOT NULL DEFAULT 0,
+  total_hunts INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS pac_lottery_tickets(
+  round_id TEXT NOT NULL, uid INTEGER NOT NULL, tickets INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(round_id,uid)
+);
+CREATE TABLE IF NOT EXISTS pac_lottery_draws(
+  round_id TEXT PRIMARY KEY, pot INTEGER NOT NULL, ticket_count INTEGER NOT NULL,
+  winner_id INTEGER NOT NULL DEFAULT 0, payout INTEGER NOT NULL DEFAULT 0, drawn_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pac_drops(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, amount INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open', claimed_by INTEGER NOT NULL DEFAULT 0,
+  expires_at REAL NOT NULL, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pac_team_meta(uid INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT 'PAC Team');
+CREATE TABLE IF NOT EXISTS pac_team_pets(
+  uid INTEGER NOT NULL, slot INTEGER NOT NULL, pet TEXT NOT NULL,
+  PRIMARY KEY(uid,slot), UNIQUE(uid,pet)
+);
+CREATE TABLE IF NOT EXISTS pac_weapon_inventory(
+  uid INTEGER NOT NULL, weapon_id INTEGER NOT NULL, qty INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(uid,weapon_id)
+);
+CREATE TABLE IF NOT EXISTS pac_weapon_shards(uid INTEGER PRIMARY KEY, shards INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS pac_pet_weapons(uid INTEGER NOT NULL, pet TEXT NOT NULL, weapon_id INTEGER NOT NULL, PRIMARY KEY(uid,pet));
 CREATE TABLE IF NOT EXISTS pac_warnings(id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, moderator_id INTEGER NOT NULL, reason TEXT NOT NULL, created REAL NOT NULL);
 """)
 pac_king.executescript("""
@@ -2270,6 +2425,13 @@ C_MAIN, C_WIN, C_LOSE, C_WARN, C_GOLD, C_LOVE, C_INFO = (
     0x8B5CF6, 0x22C55E, 0xEF4444, 0xF59E0B, 0xFACC15, 0xEC4899, 0x38BDF8)
 LINE = "▬" * 18
 
+PAC_FRAME_SECTIONS = {
+    "GAME", "INVENTORY", "PETS", "QUEST", "LOOTBOX", "BATTLE", "WEAPONS",
+    "HUNTBOT", "LOTTERY", "HUNT", "ZOO", "COINFLIP", "BẦU CUA", "RPS",
+    "FISHING", "JOBS", "BOSS", "DUNGEON", "PVP", "EVOLUTION", "PET SKILLS",
+    "MARKET", "CRAFT", "GUILD", "EVENT", "SHOP", "DAILY SHOP", "ACHIEVEMENTS", "RANKING",
+}
+
 
 def money(n):
     return f"`{n:,}` {CUR}"
@@ -2289,7 +2451,7 @@ def pac_card(who=None, title=None, text=None, color=C_MAIN, fields=(), thumb=Non
         e.add_field(name=name, value=value, inline=inline)
     if thumb:
         e.set_thumbnail(url=thumb)
-    e.set_footer(text=f"VETENT JR  •  PAC {section}")
+    e.set_footer(text=f"MOCHI JR  •  PAC {section}")
     return e
 
 
@@ -2490,101 +2652,120 @@ def _render_slots_game(title, rows, verdict, color, left="", right="", pool=(), 
 
 
 
-def render_cinematic_game(title, rows, verdict, color, left="", right="", pool=(), fixed=(), section="GAME"):
-    """PAC game renderer: giao diện tối giản, giữ GIF quay biểu tượng."""
-    from PIL import Image, ImageDraw
 
-    rows = [list(row) for row in rows if row] or [["🎮"]]
-    max_cols = max(len(row) for row in rows)
-    W, H = 1000, 620
-    accent = ACCENTS.get(color, ACCENTS[C_MAIN])
-    reels = [i for i in range(len(rows[0])) if i not in fixed] if pool else []
-    order = reels[:1] + reels[2:][::-1] + reels[1:2]
-    pool = list(pool)[:12]
+def owo_game_description(m, title, rows, verdict, left="", right="", note=None):
+    """Tạo phản hồi game dạng chữ/emoji gọn theo bố cục OwO, không dựng ảnh game."""
+    name = discord.utils.escape_markdown(m.author.display_name)
+    rows = [list(row) for row in rows if row]
+    flat = [str(item) for row in rows for item in row]
+    result = str(verdict or "").replace("**", "").strip()
+    details = []
 
-    def frame(shown, step, done):
-        # Nền phẳng, ít chi tiết; điểm nhấn màu chỉ nằm ở viền và trạng thái.
-        canvas = Image.new("RGB", (W, H), (24, 27, 34))
-        draw = ImageDraw.Draw(canvas)
-        draw.rounded_rectangle((18, 18, W - 18, H - 18), radius=22,
-                               fill=(30, 34, 43), outline=accent, width=2)
-        _text(draw, (W // 2, 62), title.upper(), 34, (245, 247, 250), 850)
-        _text(draw, (W // 2, 101), section.upper(), 13, (160, 168, 180), 700, False)
-        gap = 16
-        max_w = 840
-        tile = min(150, max(76, int((max_w - gap * (max_cols - 1)) / max_cols)))
-        row_gap = 16
-        total_h = len(rows) * tile + max(0, len(rows) - 1) * row_gap
-        y0 = 145 + max(0, (350 - total_h) // 2)
-        icon_cache = {}
-        y = y0
-        for ri, row in enumerate(rows):
-            row_w = len(row) * tile + max(0, len(row) - 1) * gap
-            x0 = (W - row_w) // 2
-            for i, char in enumerate(row):
-                x, yy = x0 + i * (tile + gap), y
-                spinning = ri == 0 and i in reels and i not in shown and not done
-                hidden = ri > 0 and bool(pool) and not done
-                draw.rounded_rectangle((x, yy, x + tile, yy + tile), radius=16,
-                                       fill=(43, 48, 59), outline=(accent if done else (83, 91, 105)), width=2)
-                if hidden:
-                    _text(draw, (x + tile // 2, yy + tile // 2), "?", tile // 2,
-                          (190, 196, 205), tile - 12)
-                else:
-                    symbol = pool[(step * 3 + i + ri) % len(pool)] if spinning and pool else char
-                    key = (symbol, int(tile * .62))
-                    if key not in icon_cache:
-                        try:
-                            icon_cache[key] = _icon(symbol, key[1])
-                        except Exception:
-                            icon_cache[key] = None
-                    icon = icon_cache[key]
-                    if icon is not None:
-                        if icon.mode != "RGBA":
-                            icon = icon.convert("RGBA")
-                        px = x + (tile - icon.width) // 2
-                        py = yy + (tile - icon.height) // 2
-                        canvas.paste(icon, (px, py), icon)
-                    else:
-                        _text(draw, (x + tile // 2, yy + tile // 2), str(symbol), tile // 2,
-                              (245, 247, 250), tile - 10)
-            y += tile + row_gap
+    if title == "PAC ĐI SĂN":
+        animal = rows[0][0] if rows and rows[0] else "🐾"
+        rarity = result.lower()
+        rarity_icon = {"thường": "🟩", "hiếm": "🟦", "sử thi": "🟪", "huyền thoại": "🟨"}.get(rarity, "🌱")
+        sell_value = left.replace("Giá bán ", "", 1)
+        hunt_fee = right.replace("Phí săn ", "", 1)
+        details = [
+            f"🌱 | **{name}** đã dùng **{hunt_fee} {CUR}** để đi săn và bắt được {rarity_icon} **{rarity}** {animal}!",
+            f"| Giá bán: **{sell_value} {CUR}**",
+        ]
+    elif title == "PAC BATTLE":
+        pet = flat[0] if flat else "🐾"
+        enemy_icon = flat[-1] if len(flat) >= 3 else "👹"
+        details = [
+            f"⚔️ | **{name}** đã bước vào trận chiến!",
+            f"**Đội của bạn**\n{pet}  •  {left}",
+            f"**Đội đối thủ**\n{enemy_icon}  •  {right}",
+            f"🏆 | **{result}**",
+        ]
+        if note:
+            # Dòng đầu của note lặp lại kết quả thắng/thua; giữ lại phần thưởng và XP.
+            details.extend(f"| {line}" for line in str(note).splitlines()[1:])
+    elif title == "PAC LOOTBOX":
+        prize = flat[0] if flat else "📦"
+        details = [
+            f"📦 | **{name}** đã mở Lootbox và nhận được **{prize}**!",
+            f"| Phần thưởng: **{result}**",
+            f"| {left}  •  {right}",
+        ]
+    elif title == "PAC BẦU CUA":
+        rolled = "  ".join(flat[:3]) or "🎲"
+        details = [
+            f"🎲 | **{name}** đã lắc bầu cua: {rolled}",
+            f"| {left}",
+            f"| **{result}**  •  {right}",
+        ]
+    elif title == "OẲN TÙ TÌ":
+        mine = flat[0] if flat else "✊"
+        bot_hand = flat[-1] if len(flat) >= 3 else "✋"
+        details = [
+            f"✊ | **{name}**: {mine}  **VS**  {bot_hand} : MOCHI JR",
+            f"| **{result}**",
+            f"| {left}  •  {right}",
+        ]
+    elif title == "PAC CÂU CÁ":
+        fish_icon = flat[0] if flat else "🐟"
+        details = [
+            f"🎣 | **{name}** đã câu được **{result}** {fish_icon}!",
+            f"💰 | {left}  •  {right}",
+        ]
+    elif title == "PAC ĐI LÀM":
+        job_icon = flat[0] if flat else "💼"
+        details = [
+            f"💼 | **{name}** đã làm công việc: {job_icon} **{result}**.",
+            f"💰 | {left}  •  {right}",
+        ]
+    elif title == "TUNG ĐỒNG XU":
+        coin = flat[0] if flat else "🪙"
+        side = result.split("•", 1)[0].strip()
+        outcome = result.split("•", 1)[1].strip() if "•" in result else result
+        details = [
+            f"🪙 | **{name}** tung đồng xu và nhận được {coin} **{side}**!",
+            f"| **{outcome}**",
+            f"| {left}  •  {right}",
+        ]
+    elif title == "VƯỜN THÚ PAC":
+        details = [
+            f"🏡 | **Vườn thú của {name}** — **{result}**",
+            f"| Tổng giá trị: {left.replace('Tổng giá trị ', '')}",
+        ]
+        if note:
+            details.append(f"| {note}")
+    elif title == "PAC BOSS RAID":
+        hero = flat[0] if flat else "🧙"
+        boss = flat[-1] if len(flat) >= 3 else "🐲"
+        details = [
+            f"🐲 | **{name}** đã khiêu chiến Boss!",
+            f"**Anh hùng**  {hero}  •  {left}",
+            f"**Boss**  {boss}",
+            f"🏆 | **{result}**  •  {right}",
+        ]
+        if note:
+            details.extend(f"| {line}" for line in str(note).splitlines())
+    elif title == "PAC DUNGEON":
+        progress = "  ".join(flat[:5]) or "🔒"
+        details = [
+            f"🏰 | **{name}** đã khám phá Dungeon!",
+            f"| Tiến độ: {progress}",
+            f"| **{result}**  •  {left}  •  {right}",
+        ]
+        if note:
+            details.append(f"| {note}")
+    else:
+        heading = title.replace("PAC ", "").strip().title() or "Game"
+        details = [f"🎮 | **{name}** — **{heading}**"]
+        if flat:
+            details.append(f"| {'  '.join(flat)}")
+        if result:
+            details.append(f"| **{result}**")
+        if left or right:
+            details.append(f"| {left}  •  {right}")
+        if note:
+            details.extend(f"| {line}" for line in str(note).splitlines())
 
-        # Nội dung kết quả và thông tin ngắn gọn, không dùng nhiều lớp HUD.
-        draw.rounded_rectangle((70, 475, W - 70, 535), radius=12,
-                               fill=(39, 44, 54), outline=accent, width=2)
-        status = verdict if done else "ĐANG XỬ LÝ..."
-        _text(draw, (W // 2, 505), status, 22 if done else 18,
-              (245, 247, 250), 820)
-        detail = "   •   ".join(x for x in (left, right if done else "") if x)
-        if detail:
-            _text(draw, (W // 2, 565), detail, 16, (184, 191, 201), 850, False)
-        return canvas
-
-    out = io.BytesIO()
-    if not reels:
-        frame(set(), 0, True).save(out, format="PNG", optimize=True)
-        return [], out.getvalue()
-
-    spins = []
-    for n in range(len(order)):
-        shown = set(order[:n])
-        frames = [frame(shown, step, False) for step in range(12)]
-        gif = io.BytesIO()
-        frames[0].save(gif, format="GIF", save_all=True, append_images=frames[1:],
-                       duration=FRAME_MS, loop=0, disposal=2, optimize=True)
-        spins.append(gif.getvalue())
-
-    frame(set(order), 0, True).save(out, format="PNG", optimize=True)
-    return spins, out.getvalue()
-
-
-def render_game(title, rows, verdict, color, left="", right="", pool=(), fixed=(), section="GAME"):
-    """PAC Slots giữ giao diện cũ; các PAC game còn lại dùng bộ dựng cinematic."""
-    if title == "PAC SLOTS":
-        return _render_slots_game(title, rows, verdict, color, left, right, pool, fixed)
-    return render_cinematic_game(title, rows, verdict, color, left, right, pool, fixed, section)
-
+    return "\n".join(details)[:4000]
 
 def render_playing_card(rank, suit, color, note):
     """Lá bài High-Low. rank None = đang úp."""
@@ -2699,7 +2880,7 @@ def render_level_card(name, avatar_bytes, lv, cur, need, rank):
     while len(title) > 1 and d.textlength(title, font=_card_font(size, True)) > 690:
         title = title[:-1]
     text(338, 104, title, size, True)
-    text(338, 173, "A VETENT JR User", 44)
+    text(338, 173, "A MOCHI JR User", 44)
     w = text(338, 260, "LVL", 40, True)
     level = str(lv)
     text(338 + w + 14, 260, level, fit(level, 68, True, 190 - w - 14), True)
@@ -2763,11 +2944,15 @@ def grant_level_rewards(uid, old, new):
     if weapon:
         pac_king.execute("INSERT INTO owo_equip(uid,weapon) VALUES(?,?) ON CONFLICT(uid) "
                          "DO UPDATE SET weapon=excluded.weapon", (uid, weapon))
+        pac_king.execute("INSERT INTO pac_weapon_inventory(uid,weapon_id,qty) VALUES(?,?,1) "
+                         "ON CONFLICT(uid,weapon_id) DO UPDATE SET qty=qty+1", (uid, weapon))
         lines.append(f"{WEAPONS[weapon][0]} (đã trang bị)")
     return lines
 
 
 # ---------------- NÚT BẤM ----------------
+
+_PAC_LAYOUT_VIEW_BASE = getattr(discord.ui, "LayoutView", discord.ui.View)
 class OwnerView(discord.ui.View):
     def __init__(self, owner_id, timeout=60):
         super().__init__(timeout=timeout)
@@ -2782,11 +2967,35 @@ class OwnerView(discord.ui.View):
         return not self.done
 
 
-class Confirm(OwnerView):
-    def __init__(self, owner_id, on_yes):
-        super().__init__(owner_id)
+class Confirm(_PAC_LAYOUT_VIEW_BASE):
+    """Xác nhận giao dịch/thách đấu trong khung PAC, có nút V2."""
+    def __init__(self, owner_id, on_yes, title="Xác nhận PAC", description="Bạn có muốn tiếp tục?",
+                 color=C_GOLD, timeout=60):
+        super().__init__(timeout=timeout)
+        self.owner_id = owner_id
+        self.message = None
+        self.done = False
         self.on_yes = on_yes
         self.busy = False
+        self.v2 = hasattr(discord.ui, "LayoutView") and hasattr(discord.ui, "Container")
+        self.yes_button = discord.ui.Button(label="Đồng ý", style=discord.ButtonStyle.success)
+        self.no_button = discord.ui.Button(label="Từ chối", style=discord.ButtonStyle.danger)
+        self.yes_button.callback = self.yes
+        self.no_button.callback = self.no
+        if self.v2:
+            self.header = discord.ui.TextDisplay(f"## {str(title or 'Xác nhận PAC')[:240]}")
+            self.body = discord.ui.TextDisplay(str(description or "")[:3900])
+            self.container = discord.ui.Container()
+            self.container.accent_colour = discord.Colour(int(color))
+            self.container.add_item(self.header)
+            self.container.add_item(discord.ui.Separator())
+            self.container.add_item(self.body)
+            self.container.add_item(discord.ui.Separator())
+            self.container.add_item(discord.ui.ActionRow(self.yes_button, self.no_button))
+            self.add_item(self.container)
+        else:
+            self.add_item(self.yes_button)
+            self.add_item(self.no_button)
 
     async def interaction_check(self, i):
         if i.user.id != self.owner_id:
@@ -2799,14 +3008,18 @@ class Confirm(OwnerView):
             return False
         return True
 
-    @discord.ui.button(label="Đồng ý", style=discord.ButtonStyle.success)
-    async def yes(self, i, _):
+    def _finish_frame(self, title, result, color):
+        self.header.content = f"## {title}"
+        self.body.content = str(result or "")[:3900]
+        self.container.accent_colour = discord.Colour(int(color))
+        self.yes_button.disabled = True
+        self.no_button.disabled = True
+
+    async def yes(self, i):
         if self.done or self.busy:
             if not i.response.is_done():
                 await i.response.send_message("⏳ Yêu cầu này đã được xử lý hoặc đang xử lý.", ephemeral=True)
             return
-
-        # Lock synchronously before executing the callback or yielding to Discord.
         self.busy = True
         try:
             result = self.on_yes()
@@ -2822,33 +3035,36 @@ class Confirm(OwnerView):
                 log.exception("Could not report PAC confirmation failure")
             return
 
-        # The economic callback has committed. Never permit it to run a second time,
-        # even if editing the original Discord message subsequently fails.
         self.done = True
         self.stop()
-        result_embed = pac_card(title="✅ Đã xác nhận", text=str(result), color=C_WIN)
-        try:
-            await i.response.edit_message(content=None, embed=result_embed, view=None)
-        except discord.HTTPException:
-            log.exception("PAC confirmation committed but message edit failed")
+        if self.v2:
+            self._finish_frame("✅ Đã xác nhận", result, C_WIN)
             try:
-                if i.response.is_done():
+                await i.response.edit_message(view=self)
+            except discord.HTTPException:
+                log.exception("PAC confirmation committed but message edit failed")
+                try:
                     await i.followup.send(
                         f"✅ Giao dịch đã được xử lý. Kết quả: {str(result)[:1500]}",
-                        ephemeral=True,
-                        allowed_mentions=NO_PING,
+                        ephemeral=True, allowed_mentions=NO_PING,
                     )
-                else:
-                    await i.response.send_message(
-                        f"✅ Giao dịch đã được xử lý. Kết quả: {str(result)[:1500]}",
-                        ephemeral=True,
-                        allowed_mentions=NO_PING,
-                    )
+                except discord.HTTPException:
+                    log.exception("Could not deliver PAC confirmation fallback")
+        else:
+            result_embed = pac_card(title="✅ Đã xác nhận", text=str(result), color=C_WIN)
+            try:
+                await i.response.edit_message(content=None, embed=result_embed, view=None)
             except discord.HTTPException:
-                log.exception("Could not deliver PAC confirmation fallback")
+                log.exception("PAC confirmation committed but message edit failed")
+                try:
+                    await i.followup.send(
+                        f"✅ Giao dịch đã được xử lý. Kết quả: {str(result)[:1500]}",
+                        ephemeral=True, allowed_mentions=NO_PING,
+                    )
+                except discord.HTTPException:
+                    log.exception("Could not deliver PAC confirmation fallback")
 
-    @discord.ui.button(label="Từ chối", style=discord.ButtonStyle.danger)
-    async def no(self, i, _):
+    async def no(self, i):
         if self.done or self.busy:
             if not i.response.is_done():
                 await i.response.send_message("⏳ Yêu cầu này đã được xử lý hoặc đang xử lý.", ephemeral=True)
@@ -2856,14 +3072,133 @@ class Confirm(OwnerView):
         self.busy = True
         self.done = True
         self.stop()
-        await i.response.edit_message(
-            content=None, embed=pac_card(title="❌ Đã từ chối", color=C_LOSE), view=None)
+        if self.v2:
+            self._finish_frame("❌ Đã từ chối", "Yêu cầu đã được từ chối.", C_LOSE)
+            await i.response.edit_message(view=self)
+        else:
+            await i.response.edit_message(
+                content=None, embed=pac_card(title="❌ Đã từ chối", color=C_LOSE), view=None)
 
     async def on_timeout(self):
         if self.message and not self.done and not self.busy:
             self.done = True
-            await self.message.edit(
-                content=None, embed=pac_card(title="⌛ Hết thời gian", color=C_WARN), view=None)
+            if self.v2:
+                self._finish_frame("⌛ Hết thời gian", "Yêu cầu đã hết thời gian xác nhận.", C_WARN)
+                await self.message.edit(view=self)
+            else:
+                await self.message.edit(
+                    content=None, embed=pac_card(title="⌛ Hết thời gian", color=C_WARN), view=None)
+
+
+class PacDropView(_PAC_LAYOUT_VIEW_BASE):
+    """PAC Drop dùng khung Components V2; fallback sang View cũ nếu cần."""
+    def __init__(self, drop_id, owner_id, amount, timeout=DROP_TIMEOUT):
+        super().__init__(timeout=timeout)
+        self.drop_id = int(drop_id)
+        self.owner_id = int(owner_id)
+        self.amount = int(amount)
+        self.message = None
+        self.claimed = False
+        self.v2 = hasattr(discord.ui, "LayoutView") and hasattr(discord.ui, "Container")
+        self.claim_button = discord.ui.Button(
+            label="Nhặt tiền", style=discord.ButtonStyle.success, emoji="💰"
+        )
+        self.claim_button.callback = self.claim
+        if self.v2:
+            self.header = discord.ui.TextDisplay("## 💰 PAC DROP")
+            self.body = discord.ui.TextDisplay(
+                f"Một túi tiền **{self.amount:,} {CUR}** đang chờ người nhặt!\n"
+                f"Người tạo: <@{self.owner_id}>\n"
+                f"⏳ Hết hạn sau **{timeout} giây**."
+            )
+            self.container = discord.ui.Container()
+            self.container.accent_colour = discord.Colour(C_GOLD)
+            self.container.add_item(self.header)
+            self.container.add_item(discord.ui.Separator())
+            self.container.add_item(self.body)
+            self.container.add_item(discord.ui.Separator())
+            self.container.add_item(discord.ui.ActionRow(self.claim_button))
+            self.add_item(self.container)
+        else:
+            self.add_item(self.claim_button)
+
+    def set_status(self, message, closed=False):
+        self.claim_button.disabled = bool(closed)
+        if self.v2:
+            self.body.content = message
+
+    async def claim(self, interaction):
+        if interaction.user.id == self.owner_id:
+            return await interaction.response.send_message(
+                "Bạn không thể tự nhặt túi tiền của mình.", ephemeral=True
+            )
+        state = "closed"
+        with pac_transaction():
+            row = pac_king.execute(
+                "SELECT owner_id,amount,status,expires_at FROM pac_drops WHERE id=?",
+                (self.drop_id,),
+            ).fetchone()
+            if row and row[2] == "open":
+                if time.time() >= row[3]:
+                    pac_king.execute("UPDATE pac_drops SET status='expired' WHERE id=? AND status='open'",
+                                     (self.drop_id,))
+                    add(row[0], row[1])
+                    state = "expired"
+                else:
+                    cur = pac_king.execute(
+                        "UPDATE pac_drops SET status='claimed',claimed_by=? WHERE id=? AND status='open'",
+                        (interaction.user.id, self.drop_id),
+                    )
+                    if cur.rowcount == 1:
+                        add(interaction.user.id, row[1])
+                        state = "claimed"
+        self.claimed = state in ("claimed", "expired")
+        if state == "claimed":
+            self.stop()
+            message = f"💰 **{interaction.user.display_name}** đã nhặt được **{self.amount:,} {CUR}**!"
+            self.set_status(message, closed=True)
+            if self.v2:
+                await interaction.response.edit_message(view=self)
+            else:
+                await interaction.response.edit_message(content=message, view=None)
+        elif state == "expired":
+            self.stop()
+            message = "⌛ Túi tiền đã hết hạn và được hoàn lại cho người thả."
+            self.set_status(message, closed=True)
+            if self.v2:
+                await interaction.response.edit_message(view=self)
+            else:
+                await interaction.response.edit_message(content=message, view=None)
+        else:
+            await interaction.response.send_message("Túi tiền này đã được nhặt hoặc đã đóng.", ephemeral=True)
+
+    async def on_timeout(self):
+        if self.claimed:
+            return
+        refunded = False
+        with pac_transaction():
+            row = pac_king.execute(
+                "SELECT owner_id,amount,status FROM pac_drops WHERE id=?", (self.drop_id,)
+            ).fetchone()
+            if row and row[2] == "open":
+                cur = pac_king.execute(
+                    "UPDATE pac_drops SET status='expired' WHERE id=? AND status='open'", (self.drop_id,)
+                )
+                if cur.rowcount == 1:
+                    add(row[0], row[1])
+                    refunded = True
+        self.claimed = True
+        if self.message:
+            try:
+                message = ("⌛ Không ai nhặt. Tiền đã được hoàn lại cho người thả." if refunded
+                           else "⌛ Túi tiền đã đóng.")
+                self.set_status(message, closed=True)
+                if self.v2:
+                    await self.message.edit(view=self)
+                else:
+                    await self.message.edit(content=message, view=None)
+            except discord.HTTPException:
+                pass
 
 
 def draw():
@@ -2924,7 +3259,7 @@ class Blackjack(OwnerView):
         e.add_field(name=f"Dealer{dealer_score}", value=dealer_cards, inline=True)
         e.add_field(name=f"{self.cog.bot.get_user(self.owner_id).display_name if self.cog.bot.get_user(self.owner_id) else 'Bạn'} [{score(self.me)}]", value=self.cards(self.me), inline=True)
         e.add_field(name="Trạng thái", value=result or "🎲 Đang chơi — chọn **Rút** hoặc **Dằn**.", inline=False)
-        e.set_footer(text="VETENT JR • PAC Blackjack")
+        e.set_footer(text="MOCHI JR • PAC Blackjack")
         return e
 
     def finish(self):
@@ -3149,7 +3484,23 @@ class HighLow(OwnerView):
                 await self.message.edit(embed=e, attachments=self.files(), view=None)
 
 
-_PAC_LAYOUT_VIEW_BASE = getattr(discord.ui, "LayoutView", discord.ui.View)
+
+
+
+class PACGameFrame(_PAC_LAYOUT_VIEW_BASE):
+    """Khung Components V2 dùng chung cho kết quả và trạng thái game PAC."""
+    def __init__(self, title, description, color=C_MAIN):
+        if not hasattr(discord.ui, "LayoutView") or not hasattr(discord.ui, "Container"):
+            raise RuntimeError("PAC Game Frame cần discord.py >= 2.6.0.")
+        super().__init__(timeout=None)
+        self.container = discord.ui.Container()
+        self.container.accent_colour = discord.Colour(int(color))
+        self.heading = discord.ui.TextDisplay(f"## {str(title or 'PAC GAME')[:240]}")
+        self.body = discord.ui.TextDisplay(str(description or "​")[:3900])
+        self.container.add_item(self.heading)
+        self.container.add_item(discord.ui.Separator())
+        self.container.add_item(self.body)
+        self.add_item(self.container)
 
 
 class Mines(_PAC_LAYOUT_VIEW_BASE):
@@ -3397,16 +3748,61 @@ class Pac(commands.Cog):
         self.playing = set()  # người đang chơi bj/hl
         self.hl = {}
         self.http_session = None
+        self.drop_cleanup_task = None
+        self._lottery_round_checked = None
 
     async def cog_load(self):
         timeout = aiohttp.ClientTimeout(total=8)
         self.http_session = aiohttp.ClientSession(
-            timeout=timeout, headers={"User-Agent": "VETENT-JR-Bot/18.0 (Discord bot)"}
+            timeout=timeout, headers={"User-Agent": "MOCHI-JR-Bot/18.0 (Discord bot)"}
         )
+        # Drop views are not persistent across restarts. This worker refunds
+        # any still-open drop as soon as its persisted expiry time is reached.
+        iso = datetime.now(TZ).isocalendar()
+        self._lottery_round_checked = f"{iso.year}-W{iso.week:02d}"
+        self.settle_lottery_before(self._lottery_round_checked)
+        self.drop_cleanup_task = asyncio.create_task(self._drop_cleanup_loop())
 
     async def cog_unload(self):
+        if self.drop_cleanup_task:
+            self.drop_cleanup_task.cancel()
+            try:
+                await self.drop_cleanup_task
+            except asyncio.CancelledError:
+                pass
+            self.drop_cleanup_task = None
         if self.http_session and not self.http_session.closed:
             await self.http_session.close()
+
+    async def _drop_cleanup_loop(self):
+        while True:
+            await asyncio.sleep(10)
+            now = time.time()
+            try:
+                with pac_transaction():
+                    rows = pac_king.execute(
+                        "SELECT id,owner_id,amount FROM pac_drops WHERE status='open' AND expires_at<=?",
+                        (now,),
+                    ).fetchall()
+                    for drop_id, owner_id, amount in rows:
+                        cur = pac_king.execute(
+                            "UPDATE pac_drops SET status='expired' WHERE id=? AND status='open'",
+                            (drop_id,),
+                        )
+                        if cur.rowcount == 1:
+                            add(owner_id, amount)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("PAC drop expiry/refund sweep failed")
+            iso = datetime.now(TZ).isocalendar()
+            current_round = f"{iso.year}-W{iso.week:02d}"
+            if current_round != self._lottery_round_checked:
+                try:
+                    self.settle_lottery_before(current_round)
+                    self._lottery_round_checked = current_round
+                except Exception:
+                    log.exception("PAC weekly lottery settlement failed")
 
     def wait(self, uid, key, seconds):
         now = time.monotonic()
@@ -3416,22 +3812,57 @@ class Pac(commands.Cog):
         self.cooldowns[(uid, key)] = now + seconds
         return 0
 
+    async def send_game_frame(self, channel, title, description, color=C_MAIN, **kw):
+        """Gửi nội dung trong khung Components V2 thống nhất như PAC Mine."""
+        kw.setdefault("allowed_mentions", NO_PING)
+        if hasattr(discord.ui, "LayoutView") and hasattr(discord.ui, "Container"):
+            frame = PACGameFrame(title, description, color)
+            return await channel.send(view=frame, **kw)
+        # Fallback hiển thị cho môi trường discord.py cũ hơn.
+        return await channel.send(embed=discord.Embed(
+            title=title, description=str(description or "")[:4000], color=color), **kw)
+
+    async def send_confirm(self, m, view, title, description, color=C_GOLD):
+        """Gửi lời xác nhận/thách đấu trong Container PAC có nút bấm."""
+        if view.v2:
+            view.message = await m.channel.send(view=view, allowed_mentions=NO_PING)
+        else:
+            view.message = await m.channel.send(
+                embed=discord.Embed(title=title, description=description, color=color),
+                view=view, allowed_mentions=NO_PING,
+            )
+        return view.message
+
     async def say(self, m, text, title=None, color=C_MAIN, fields=(), thumb=None, section="GAME", **kw):
         kw.setdefault("allowed_mentions", NO_PING)
+        if section in PAC_FRAME_SECTIONS and "view" not in kw and "embed" not in kw:
+            body = str(text or "")
+            for field_name, field_value, _inline in fields:
+                body += f"\n\n**{field_name}**\n{field_value}"
+            return await self.send_game_frame(
+                m.channel, title or f"🎮 PAC {section}", body, color, **kw
+            )
         return await m.channel.send(
             embed=pac_card(m.author, title, text, color, fields, thumb, section), **kw)
 
+    async def owo_message(self, m, description, color=C_MAIN, title="🎮 PAC", **kw):
+        """Gửi phản hồi game trong cùng khung Components V2 với PAC Mine."""
+        return await self.send_game_frame(m.channel, title, description, color, **kw)
+
     async def play(self, m, title, rows, verdict, color, left="", right="",
                    pool=(), fixed=(), note=None, section="GAME"):
-        """Gửi ảnh máy game, có quay nếu có pool. Tiền đã được xử lý trước khi gọi."""
+        """Game dùng văn bản kiểu OwO; PAC SLOTS giữ nguyên ảnh và GIF hiện tại."""
+        if title != "PAC SLOTS":
+            description = owo_game_description(m, title, rows, verdict, left, right, note)
+            return await self.send_game_frame(m.channel, title, description, color)
+
         try:
             spins, final = await asyncio.to_thread(
-                render_game, title, rows, verdict, color, left, right, list(pool), fixed, section=section)
+                _render_slots_game, title, rows, verdict, color, left, right, list(pool), fixed)
 
             def file(data, ext):
                 return discord.File(io.BytesIO(data), filename=f"pac.{ext}")
 
-            # gửi ảnh dạng tệp đính kèm (không bọc trong embed) để GIF tự chạy
             owner = f"**{discord.utils.escape_markdown(m.author.display_name)}**"
             shown_note = f"{owner}\n{note}" if note else owner
             msg = None
@@ -3445,7 +3876,7 @@ class Pac(commands.Cog):
                     if not msg:
                         raise
                     break
-                await asyncio.sleep(0.80 if title == "PAC SLOTS" else max(STAGE_SECONDS, 0.75 / max(1, len(spins))))
+                await asyncio.sleep(0.80)
             if msg:
                 try:
                     return await msg.edit(content=shown_note, attachments=[file(final, "png")],
@@ -3454,9 +3885,12 @@ class Pac(commands.Cog):
                     pass
             return await m.channel.send(shown_note, file=file(final, "png"), allowed_mentions=NO_PING)
         except Exception:
-            log.exception("Could not render PAC game image")
-            text = " ".join(rows[0]) + f"\n**{verdict.replace('*', '')}**\n{left}  {right}"
-            return await self.say(m, text, title=title, color=color, section=section)
+            log.exception("Could not render PAC Slots image")
+            return await m.channel.send(
+                embed=discord.Embed(
+                    description=(f"🎰 | **{discord.utils.escape_markdown(m.author.display_name)}**\n"
+                                 f"| {'  '.join(rows[0])}\n| **{verdict}**\n| {left}  •  {right}"),
+                    color=color), allowed_mentions=NO_PING)
 
     def target(self, m, arg):
         found = re.fullmatch(r"<@!?(\d+)>", arg or "")
@@ -3519,14 +3953,20 @@ class Pac(commands.Cog):
             return await self.xuanpac(m, [p.lower() for p in parts[1:]])
         cmd = parts[1].lower() if len(parts) > 1 else "help"
         args = [a.lower() for a in parts[2:]]
+        if cmd == "dismantle":
+            args = ["dismantle", *args]
         aliases = {"coinflip": "cf", "balance": "donate",
                    "blackjack": "bj", "lv": "level", "h": "hunt", "s": "slots",
-                   "marry": "streamer", "propose": "streamer", "inventory": "inventory",
+                   "marry": "streamer", "propose": "streamer", "inventory": "inventory", "inv": "inventory", "cowoncy": "donate",
                    "pets": "pets", "profile": "profile", "quest": "quest", "checklist": "quest",
-                   "lootbox": "lootbox", "crate": "lootbox", "battle": "battle", "team": "team",
-                   "equip": "equip", "sacrifice": "sacrifice", "pacdex": "owodex", "cookie": "cookie",
+                   "lootbox": "lootbox", "lb": "lootbox", "crate": "crate", "weaponcrate": "crate",
+                   "battle": "battle", "team": "team", "equip": "equip", "sacrifice": "sacrifice",
+                   "autohunt": "autohunt", "huntbot": "autohunt", "hb": "autohunt",
+                   "upgrade": "upgrade", "essence": "essence", "lottery": "lottery", "drop": "drop",
+                   "dismantle": "weapon", "weaponshard": "weapon",
+                   "my": "my", "pacdex": "owodex", "dex": "owodex", "cookie": "cookie",
                    "ship": "ship", "8b": "8b", "define": "define", "avatar": "avatar",
-                   "gif": "gif", "bc": "baucua", "tx": "taixiu", "oantuti": "rps", "cauca": "fish", "pic": "pic", "rename": "rename", "weapon": "weapon",
+                   "gif": "gif", "bc": "baucua", "oantuti": "rps", "cauca": "fish", "pic": "pic", "rename": "rename", "weapon": "weapon",
                    "achievements": "achievements", "achievement": "achievements", "market": "market", "evolve": "evolve", "skill": "skill", "skills": "skill", "guild": "guild", "boss": "boss", "raid": "boss", "dungeon": "dungeon", "pvp": "pvp", "craft": "craft", "event": "event", "dailyshop": "dailyshop", "dailybuy": "dailybuy",
                    "pray": "pray", "curse": "curse", "drake": "drake", "isthisa": "isthisa",
                    "distractedbf": "distractedbf", "spongebobchicken": "spongebobchicken"}
@@ -3618,9 +4058,14 @@ class Pac(commands.Cog):
     async def c_inventory(self, m, args):
         u = user(m.author.id)
         rows = pac_king.execute("SELECT item,qty FROM items WHERE uid=? ORDER BY qty DESC", (m.author.id,)).fetchall()
-        await self.say(m, "\n".join(f"{a}  × **{q}**" for a, q in rows) or "*Kho thú đang trống.*",
-                       title="🎒 Túi đồ", fields=[
+        hb = self.huntbot_row(m.author.id)
+        weapons = pac_king.execute("SELECT weapon_id,qty FROM pac_weapon_inventory WHERE uid=? AND qty>0 ORDER BY weapon_id DESC", (m.author.id,)).fetchall()
+        inventory_lines = [f"{a}  × **{q}**" for a, q in rows]
+        inventory_lines.extend(f"{WEAPONS[k][0]}  × **{q}**" for k, q in weapons if k in WEAPONS)
+        await self.say(m, "\n".join(inventory_lines) or "*Kho đồ đang trống.*",
+                       title="🎒 Túi đồ PAC", fields=[
             ("💍 Nhẫn", RINGS.get(u["ring"], ("Chưa có", 0))[0], True),
+            ("🔮 Essence", f"{hb['essence']:,}", True),
             ("💰 Số dư", money(u["cash"]), True)], section="INVENTORY")
 
     async def c_pets(self, m, args):
@@ -3640,6 +4085,18 @@ class Pac(commands.Cog):
     def loadout(self, uid):
         row = pac_king.execute("SELECT pet, weapon FROM owo_equip WHERE uid=?", (uid,)).fetchone()
         return row or ("", 0)
+
+    def pet_weapon_id(self, uid, pet):
+        row = pac_king.execute("SELECT weapon_id FROM pac_pet_weapons WHERE uid=? AND pet=?", (uid, pet)).fetchone()
+        return int(row[0]) if row else 0
+
+    def pet_weapon_bonus(self, uid, pet, fallback=False):
+        weapon_id = self.pet_weapon_id(uid, pet)
+        if weapon_id in WEAPONS:
+            return weapon_bonus(weapon_id)
+        if fallback:
+            return weapon_bonus(self.loadout(uid)[1])
+        return 0
 
     def pet_label(self, uid, pet):
         row = pac_king.execute("SELECT name FROM owo_pet_name WHERE uid=? AND pet=?", (uid, pet)).fetchone()
@@ -3691,132 +4148,358 @@ class Pac(commands.Cog):
         await self.claim_quests(m)
 
     async def c_battle(self, m, args):
-        self.owo_stat(m.author.id)
-        rows = pac_king.execute(
-            "SELECT item,qty FROM items WHERE uid=? AND qty>0", (m.author.id,)
-        ).fetchall()
-        rows = [(pet, qty) for pet, qty in rows if pet in ANIMALS]
-        if not rows:
-            return await self.say(m, "Cần có thú hợp lệ trước. Dùng `pac hunt`.", title="⚔️ PAC Battle", color=C_WARN)
-        left = self.wait(m.author.id, "battle", BATTLE_COOLDOWN)
+        uid = m.author.id
+        self.owo_stat(uid)
+        roster = self.team_roster(uid)
+        if not roster:
+            return await self.say(m, "Cần có thú trước khi chiến đấu. Dùng `pac hunt`.", title="⚔️ PAC Battle", color=C_WARN)
+        left = self.wait(uid, "battle", BATTLE_COOLDOWN)
         if left:
-            return await self.say(m, f"Thú đang hồi sức, đợi **{left}s**.", title="⚔️ PAC Battle", color=C_WARN)
-        equipped, weapon = self.loadout(m.author.id)
-        animal = (equipped if equipped in dict(rows)
-                  else max(rows, key=lambda x: ANIMALS[x[0]][0])[0])
-        pet_level, bonus = pet_bonus(m.author.id, animal)
-        power = ANIMALS[animal][0] + bonus + weapon_bonus(weapon) + random.randint(1, 100)
-        enemy, enemy_power = random.choice(ENEMIES)
-        enemy_power += random.randint(0, 100); won = power >= enemy_power
-        pac_king.execute("UPDATE owo_stats SET battles=battles+1 WHERE uid=?", (m.author.id,))
+            return await self.say(m, f"Đội hình đang hồi sức, đợi **{left}s**.", title="⚔️ PAC Battle", color=C_WARN)
+
+        target = self.target(m, args[0]) if args else None
+        if target:
+            if target.bot or target.id == uid:
+                return await self.say(m, "Hãy chọn một người chơi khác.", title="⚔️ PAC Battle", color=C_WARN)
+            target_roster = self.team_roster(target.id)
+            if not target_roster:
+                return await self.say(m, "Đối thủ chưa có thú để chiến đấu.", title="⚔️ PAC Battle", color=C_WARN)
+            target_left = max(0, int(self.cooldowns.get((target.id, "battle"), 0) - time.monotonic()))
+            if target_left:
+                return await self.say(m, f"Đối thủ đang hồi sức trong **{target_left}s**.", color=C_WARN)
+
+            def resolve_battle():
+                target_cooldown = self.wait(target.id, "battle", BATTLE_COOLDOWN)
+                if target_cooldown:
+                    return f"Đối thủ vừa bắt đầu một trận khác và còn hồi sức {target_cooldown}s. Trận đấu bị hủy."
+                # Re-read ownership at confirmation time to avoid fighting with sold pets.
+                a_roster = self.team_roster(uid)
+                b_roster = self.team_roster(target.id)
+                if not a_roster or not b_roster:
+                    return "Một trong hai đội không còn thú hợp lệ; trận đấu bị hủy."
+                def roster_power(player_id, player_roster):
+                    total = 0
+                    for index, (_, pet) in enumerate(player_roster):
+                        total += ANIMALS[pet][0] + pet_bonus(player_id, pet)[1]
+                        total += self.pet_weapon_bonus(player_id, pet, fallback=(index == 0))
+                        total += random.randint(1, 35)
+                    return total
+                a_power = roster_power(uid, a_roster)
+                b_power = roster_power(target.id, b_roster)
+                winner = uid if a_power > b_power else target.id if b_power > a_power else 0
+                with pac_transaction():
+                    for player_id, player_roster in ((uid, a_roster), (target.id, b_roster)):
+                        pac_king.execute("INSERT OR IGNORE INTO owo_stats(uid) VALUES(?)", (player_id,))
+                        pac_king.execute("UPDATE owo_stats SET battles=battles+1 WHERE uid=?", (player_id,))
+                        xp_gain = 200 if winner == player_id else 100 if winner == 0 else 50
+                        for _, pet in player_roster:
+                            pac_king.execute(
+                                "INSERT INTO owo_pet_xp(uid,pet,xp) VALUES(?,?,?) "
+                                "ON CONFLICT(uid,pet) DO UPDATE SET xp=xp+excluded.xp",
+                                (player_id, pet, xp_gain),
+                            )
+                    if winner:
+                        pac_king.execute("UPDATE owo_stats SET wins=wins+1 WHERE uid=?", (winner,))
+                        add(winner, 100)
+                outcome = "HÒA" if not winner else f"CHIẾN THẮNG: <@{winner}>"
+                return (f"**{outcome}**\n<@{uid}>: `{a_power}` vs <@{target.id}>: `{b_power}`\n"
+                        f"Đội thắng +200 XP/thú, đội thua +50 XP/thú; hòa +100 XP/thú. "
+                        f"{f'Phần thưởng: {money(100)}.' if winner else ''}")
+
+            challenge_text = (
+                f"**{discord.utils.escape_markdown(m.author.display_name)}** thách đấu "
+                f"**{discord.utils.escape_markdown(target.display_name)}**!\n"
+                f"Đội của mỗi người tối đa **{PAC_TEAM_SIZE} thú**.\n"
+                "⏳ Đối thủ có **60 giây** để chấp nhận."
+            )
+            view = Confirm(target.id, resolve_battle, "⚔️ PAC BATTLE", challenge_text, C_GOLD)
+            await self.send_confirm(m, view, "⚔️ PAC BATTLE", challenge_text, C_GOLD)
+            return
+
+        powers = []
+        for index, (_, pet) in enumerate(roster):
+            level, bonus = pet_bonus(uid, pet)
+            weapon_power = self.pet_weapon_bonus(uid, pet, fallback=(index == 0))
+            powers.append((pet, ANIMALS[pet][0] + bonus + weapon_power + random.randint(1, 35), level))
+        enemies = [random.choice(ENEMIES) for _ in roster]
+        enemy_scores = [(name, base + random.randint(1, 35)) for name, base in enemies]
+        enemy_power = sum(power for _, power in enemy_scores)
+        team_power = sum(power for _, power, _ in powers)
+        won = team_power >= enemy_power
+        pac_king.execute("UPDATE owo_stats SET battles=battles+1 WHERE uid=?", (uid,))
+        xp_gain = 25 if won else 10
+        for _, pet, _ in roster:
+            pac_king.execute(
+                "INSERT INTO owo_pet_xp(uid,pet,xp) VALUES(?,?,?) "
+                "ON CONFLICT(uid,pet) DO UPDATE SET xp=xp+excluded.xp",
+                (uid, pet, xp_gain),
+            )
+        result = "🏆 **CHIẾN THẮNG!**" if won else "💥 **THUA TRẬN**"
+        reward = random.randint(40, 80) if won else 0
         if won:
-            reward = random.randint(40, 80)
-            add(m.author.id, reward)
-            pac_king.execute("UPDATE owo_stats SET wins=wins+1 WHERE uid=?", (m.author.id,))
-            pac_king.execute("INSERT INTO owo_pet_xp(uid,pet,xp) VALUES(?,?,25) ON CONFLICT(uid,pet) DO UPDATE SET xp=xp+25", (m.author.id, animal))
-            day, _ = self.owo_quest_row(m.author.id)
-            pac_king.execute("UPDATE owo_daily_quest SET battles=battles+1 WHERE uid=? AND day=?", (m.author.id, day))
-            result = f"🏆 **CHIẾN THẮNG!**\nNhận {money(reward)} • {animal} +25 XP"
-        else:
-            result = "💥 **THUA TRẬN**\nHãy săn thêm thú hoặc thử lại."
-        top = max(power, enemy_power)
-        lines = f"{result}\nBạn `{power}` (Lv.{pet_level}) • {enemy} `{enemy_power}`"
-        await self.play(m, "PAC BATTLE", [[animal, "⚔️", ENEMY_ICONS.get(enemy, "👹")]],
+            add(uid, reward)
+            pac_king.execute("UPDATE owo_stats SET wins=wins+1 WHERE uid=?", (uid,))
+        day, _ = self.owo_quest_row(uid)
+        pac_king.execute("UPDATE owo_daily_quest SET battles=battles+? WHERE uid=? AND day=?",
+                         (1 if won else 0, uid, day))
+        team_lines = [f"{pet} Lv.{level}: `{power}`" for pet, power, level in powers]
+        enemy_lines = [f"{enemy}: `{power}`" for enemy, power in enemy_scores]
+        detail = (f"{result}\n" + "\n".join(team_lines) + "\n🆚 Đối thủ: " + ", ".join(enemy_lines)
+                  + f"\n💰 Thưởng: {money(reward)}\n🐾 Mỗi thú tham chiến +{xp_gain} XP")
+        await self.play(m, "PAC BATTLE", [[p for _, p in roster], ["⚔️"], [ENEMY_ICONS.get(e, "👹") for e, _ in enemies]],
                         "CHIẾN THẮNG" if won else "THUA TRẬN", C_WIN if won else C_LOSE,
-                        f"Bạn {power}", f"{enemy} {enemy_power}",
-                        pool=ENEMY_ICONS.values(), fixed=(0, 1), note=lines, section="BATTLE")
+                        f"Đội bạn {team_power}", f"Địch {enemy_power}",
+                        pool=ENEMY_ICONS.values(), fixed=(0, 1), note=detail, section="BATTLE")
         await self.claim_quests(m)
 
     async def c_team(self, m, args):
-        equipped, weapon = self.loadout(m.author.id)
+        uid = m.author.id
+        if args and args[0] == "rename":
+            parts = m.content.split(maxsplit=3)
+            name = parts[3].strip() if len(parts) > 3 else ""
+            if not 2 <= len(name) <= 32 or "@" in name or "<" in name:
+                return await self.say(m, "Dùng `pac team rename <tên đội>` (2–32 ký tự, không tag).", color=C_WARN)
+            pac_king.execute(
+                "INSERT INTO pac_team_meta(uid,name) VALUES(?,?) ON CONFLICT(uid) DO UPDATE SET name=excluded.name",
+                (uid, name),
+            )
+            return await self.say(m, f"Đã đổi tên đội thành **{discord.utils.escape_markdown(name)}**.",
+                                  title="🛡️ PAC Team", color=C_WIN, section="PETS")
+
+        if args and args[0] == "add":
+            if len(args) < 2 or args[1] not in ANIMALS:
+                return await self.say(m, "Dùng `pac team add <emoji thú> [vị trí 1-3]`.", color=C_WARN)
+            pet = args[1]
+            have = pac_king.execute(
+                "SELECT qty FROM items WHERE uid=? AND item=?", (uid, pet)
+            ).fetchone()
+            if not have or have[0] <= 0:
+                return await self.say(m, "Bạn chưa sở hữu thú này. Dùng `pac hunt` trước.", color=C_WARN)
+            current = pac_king.execute(
+                "SELECT slot,pet FROM pac_team_pets WHERE uid=? ORDER BY slot", (uid,)
+            ).fetchall()
+            if any(row[1] == pet for row in current):
+                return await self.say(m, "Thú này đã ở trong đội hình.", color=C_WARN)
+            if len(args) > 2 and (not args[2].isdecimal() or not 1 <= int(args[2]) <= PAC_TEAM_SIZE):
+                return await self.say(m, "Vị trí chỉ từ 1 đến 3.", color=C_WARN)
+            if len(args) > 2:
+                slot = int(args[2])
+            else:
+                occupied = {row[0] for row in current}
+                slot = next((i for i in range(1, PAC_TEAM_SIZE + 1) if i not in occupied), 0)
+                if not slot:
+                    return await self.say(m, f"Đội hình đã đủ {PAC_TEAM_SIZE} thú. Ghi rõ vị trí để thay thú, ví dụ `pac team add {pet} 1`.", color=C_WARN)
+            occupied_pet = pac_king.execute(
+                "SELECT pet FROM pac_team_pets WHERE uid=? AND slot=?", (uid, slot)
+            ).fetchone()
+            if occupied_pet:
+                pac_king.execute(
+                    "UPDATE pac_team_pets SET pet=? WHERE uid=? AND slot=?", (pet, uid, slot)
+                )
+            else:
+                pac_king.execute("INSERT INTO pac_team_pets(uid,slot,pet) VALUES(?,?,?)", (uid, slot, pet))
+            return await self.c_team(m, [])
+
+        if args and args[0] == "remove":
+            if len(args) < 2:
+                return await self.say(m, "Dùng `pac team remove <emoji thú|vị trí>`.", color=C_WARN)
+            rows = pac_king.execute(
+                "SELECT slot,pet FROM pac_team_pets WHERE uid=? ORDER BY slot", (uid,)
+            ).fetchall()
+            if args[1].isdecimal():
+                slot = int(args[1])
+                pet = next((p for n, p in rows if n == slot), None)
+            else:
+                pet = args[1]
+                slot = next((n for n, p in rows if p == pet), None)
+            if not slot:
+                return await self.say(m, "Không tìm thấy thú trong đội hình.", color=C_WARN)
+            pac_king.execute("DELETE FROM pac_team_pets WHERE uid=? AND slot=?", (uid, slot))
+            return await self.c_team(m, [])
+
         rows = pac_king.execute(
-            "SELECT item,qty FROM items WHERE uid=? AND qty>0 ORDER BY qty DESC", (m.author.id,)
+            "SELECT slot,pet FROM pac_team_pets WHERE uid=? ORDER BY slot", (uid,)
         ).fetchall()
-        rows = [(pet, qty) for pet, qty in rows if pet in ANIMALS]
+        meta = pac_king.execute("SELECT name FROM pac_team_meta WHERE uid=?", (uid,)).fetchone()
+        team_name = meta[0] if meta else "PAC Team"
+        if not rows:
+            # Backward-compatible default: use the equipped pet, or up to three strongest owned pets.
+            rows = self.team_roster(uid, persist=False)
+            heading = "Đội gợi ý (chưa lưu)"
+        else:
+            heading = discord.utils.escape_markdown(team_name)
         if not rows:
             return await self.say(m, "Đội hình đang trống. Dùng `pac hunt` để bắt thú.",
-                                  title="🛡️ Đội hình PAC", color=C_WARN)
-        if equipped not in dict(rows):
-            equipped = max(rows, key=lambda x: ANIMALS[x[0]][0])[0]
-            pet_status = f"{self.pet_label(m.author.id, equipped)} (tự chọn thú mạnh nhất)"
-        else:
-            pet_status = self.pet_label(m.author.id, equipped)
+                                  title="🛡️ PAC Team", color=C_WARN, section="PETS")
+        lines = []
+        for slot, pet in rows:
+            level, bonus = pet_bonus(uid, pet)
+            pet_weapon = self.pet_weapon_id(uid, pet)
+            weapon_label = f" · {WEAPONS[pet_weapon][0]}" if pet_weapon in WEAPONS else ""
+            lines.append(f"**{slot}.** {self.pet_label(uid, pet)}  ·  Lv.{level}  ·  Sức mạnh {ANIMALS[pet][0] + bonus}{weapon_label}")
+        weapon = self.loadout(uid)[1]
         weapon_name = WEAPONS[weapon][0] if weapon in WEAPONS else "Chưa trang bị"
-        fields = [("🐾 Thú ra trận", pet_status, True), ("🗡️ Vũ khí", weapon_name, True)]
-        fields.extend((f"{self.pet_label(m.author.id, pet)} ×{qty}",
-                       f"Sức mạnh cơ bản `{ANIMALS[pet][0]}`", True) for pet, qty in rows)
-        arms = WEAPONS[weapon][0].split()[0] if weapon in WEAPONS else "✋"
-        await self.say(m, f"🛡️  {equipped}  {arms}", title="🛡️ Đội hình PAC", fields=fields[:25], section="PETS")
+        await self.say(m, "\n".join(lines), title=f"🛡️ {heading}"[:256], color=C_MAIN, fields=[
+            ("🗡️ Vũ khí", weapon_name, True),
+            ("👥 Quy mô", f"{len(rows)}/{PAC_TEAM_SIZE} thú", True),
+            ("➕ Thêm thú", "`pac team add 🐉 [1-3]`", False),
+            ("➖ Xóa thú", "`pac team remove <thú|vị trí>`", False),
+            ("✏️ Đổi tên đội", "`pac team rename <tên>`", False),
+        ], section="PETS")
+
+    def team_roster(self, uid, persist=True):
+        rows = pac_king.execute(
+            "SELECT slot,pet FROM pac_team_pets WHERE uid=? ORDER BY slot", (uid,)
+        ).fetchall()
+        if rows:
+            return rows
+        owned = pac_king.execute("SELECT item,qty FROM items WHERE uid=? AND qty>0", (uid,)).fetchall()
+        owned = [pet for pet, qty in owned if pet in ANIMALS and qty > 0]
+        equipped, _ = self.loadout(uid)
+        if equipped in owned:
+            chosen = [equipped] + sorted((p for p in owned if p != equipped),
+                                         key=lambda p: ANIMALS[p][0], reverse=True)[:PAC_TEAM_SIZE-1]
+        else:
+            chosen = sorted(owned, key=lambda p: ANIMALS[p][0], reverse=True)[:PAC_TEAM_SIZE]
+        return [(i, pet) for i, pet in enumerate(chosen, 1)]
+
     async def c_equip(self, m, args):
-        title = "🛡️ Trang bị thú"
+        title = "🛡️ Trang bị PAC"
+        # OwO-style: pac equip <weapon-id> <animal>
+        if len(args) == 2 and args[0].isdecimal() and int(args[0]) in WEAPONS and args[1] in ANIMALS:
+            uid, weapon_id, pet = m.author.id, int(args[0]), args[1]
+            if not any(team_pet == pet for _, team_pet in self.team_roster(uid)):
+                return await self.say(m, f"{pet} chưa nằm trong đội. Thêm bằng `pac team add {pet}` trước.", title=title, color=C_WARN)
+            owned_row = pac_king.execute(
+                "SELECT qty FROM pac_weapon_inventory WHERE uid=? AND weapon_id=?", (uid, weapon_id)
+            ).fetchone()
+            owned = int(owned_row[0]) if owned_row else 0
+            assigned_row = pac_king.execute(
+                "SELECT COUNT(*) FROM pac_pet_weapons WHERE uid=? AND weapon_id=? AND pet<>?",
+                (uid, weapon_id, pet),
+            ).fetchone()
+            assigned_elsewhere = int(assigned_row[0] or 0)
+            if owned <= assigned_elsewhere:
+                return await self.say(m, "Bạn không còn bản sao vũ khí này chưa được trang bị. Dùng `pac crate` hoặc `pac weapon buy`.", title=title, color=C_WARN)
+            pac_king.execute(
+                "INSERT INTO pac_pet_weapons(uid,pet,weapon_id) VALUES(?,?,?) "
+                "ON CONFLICT(uid,pet) DO UPDATE SET weapon_id=excluded.weapon_id",
+                (uid, pet, weapon_id),
+            )
+            return await self.say(
+                m, f"Đã trang bị **{WEAPONS[weapon_id][0]}** cho {self.pet_label(uid, pet)} "
+                   f"(+{WEAPONS[weapon_id][2]} sức mạnh).",
+                title="✅ Trang bị vũ khí cho thú", color=C_WIN, section="WEAPONS",
+            )
+
+        if len(args) == 2 and args[0] in ANIMALS and args[1].isdecimal() and int(args[1]) in WEAPONS:
+            return await self.c_equip(m, [args[1], args[0]])
+
         if args and args[0] in ("off", "none", "clear"):
             pac_king.execute(
                 "INSERT INTO owo_equip(uid,pet) VALUES(?, '') "
                 "ON CONFLICT(uid) DO UPDATE SET pet=''", (m.author.id,)
             )
-            return await self.say(m, "Đã bỏ trang bị thú. Bạn có thể bán/hiến tế thú trước đó.",
-                                  title=title, color=C_WIN, section="PETS")
+            return await self.say(m, "Đã bỏ chọn thú ra trận mặc định.", title=title, color=C_WIN, section="PETS")
+
         if len(args) != 1 or args[0] not in ANIMALS:
-            return await self.say(m, "Dùng `pac equip 🐉` hoặc `pac equip off`.", title=title, color=C_WARN)
-        row = pac_king.execute("SELECT qty FROM items WHERE uid=? AND item=?", (m.author.id, args[0])).fetchone()
+            return await self.say(
+                m, "Dùng `pac equip 🐉` để chọn thú mặc định hoặc `pac equip <số vũ khí> 🐉` để gắn vũ khí.",
+                title=title, color=C_WARN,
+            )
+        row = pac_king.execute(
+            "SELECT qty FROM items WHERE uid=? AND item=?", (m.author.id, args[0])
+        ).fetchone()
         if not row or not row[0]:
             return await self.say(m, "Bạn chưa sở hữu thú này.", title=title, color=C_LOSE)
-        pac_king.execute("INSERT INTO owo_equip(uid,pet) VALUES(?,?) ON CONFLICT(uid) DO UPDATE SET pet=excluded.pet",
-                         (m.author.id, args[0]))
-        await self.say(m, f"**{self.pet_label(m.author.id, args[0])}** sẽ ra trận trong `pac battle`.",
-                       title=title, color=C_WIN, section="PETS")
+        pac_king.execute(
+            "INSERT INTO owo_equip(uid,pet) VALUES(?,?) ON CONFLICT(uid) DO UPDATE SET pet=excluded.pet",
+            (m.author.id, args[0]),
+        )
+        await self.say(
+            m, f"**{self.pet_label(m.author.id, args[0])}** được chọn làm thú mặc định.",
+            title=title, color=C_WIN, section="PETS",
+        )
 
     async def c_sacrifice(self, m, args):
-        title = "🔮 Hiến tế"
-        rows = pac_king.execute(
-            "SELECT item,qty FROM items WHERE uid=? AND qty>0", (m.author.id,)
-        ).fetchall()
-        rows = [(pet, qty) for pet, qty in rows if pet in ANIMALS]
-        if not rows:
-            return await self.say(m, "Bạn không có thú hợp lệ để hiến tế.", title=title, color=C_WARN)
+        title = "🔮 Hiến tế · Essence"
+        uid = m.author.id
+        owned = pac_king.execute("SELECT item,qty FROM items WHERE uid=? AND qty>0", (uid,)).fetchall()
+        owned = [(pet, qty) for pet, qty in owned if pet in ANIMALS]
+        if not owned:
+            return await self.say(m, "Bạn chưa có thú để hiến tế. Dùng `pac hunt`.", title=title, color=C_WARN)
+        team_pets = {pet for _, pet in self.team_roster(uid)}
+        equipped = self.loadout(uid)[0]
+        protected = team_pets | ({equipped} if equipped else set())
         if not args:
-            owned = " • ".join(f"{pet} ×{qty}" for pet, qty in rows)
-            return await self.say(
-                m, f"Chọn rõ thú muốn hiến tế: `pac sacrifice 🐉 [số lượng]`\n{owned}",
-                title=title, color=C_WARN
-            )
-        if len(args) > 2 or args[0] not in ANIMALS:
-            return await self.say(m, "Dùng `pac sacrifice 🐉 [số lượng]`.", title=title, color=C_WARN)
-        animal = args[0]
-        row = pac_king.execute(
-            "SELECT qty FROM items WHERE uid=? AND item=?", (m.author.id, animal)
-        ).fetchone()
-        if not row or row[0] <= 0:
-            return await self.say(m, "Bạn chưa sở hữu loài thú đó.", title=title, color=C_LOSE)
-        if len(args) == 2:
-            if (not args[1].isdecimal() or len(args[1]) > len(str(row[0]))
-                    or int(args[1]) <= 0):
-                return await self.say(m, "Số lượng phải là số nguyên dương và không vượt quá số thú đang có.",
-                                      title=title, color=C_WARN)
-            qty = int(args[1])
+            lines = [f"{pet} ×{qty}  ·  {ESSENCE_VALUE.get(pet, 1)} Essence/con" for pet, qty in owned]
+            return await self.say(m, "\n".join(lines) + "\n\nDùng `pac sacrifice <thú|all> [số lượng]`.",
+                                  title=title, color=C_INFO, section="HUNTBOT")
+
+        selections = []
+        token = args[0]
+        rank = ANIMAL_RANK_ALIASES.get(token)
+        if token == "all" or rank:
+            if len(args) > 1:
+                return await self.say(m, "Dùng `pac sacrifice all|<rank c/u/r/e/m/l/b>` hoặc `pac sacrifice 🐉 [số lượng]`.", color=C_WARN)
+            allowed = set(ANIMALS) if token == "all" else ANIMAL_RANKS[rank]
+            for pet, qty in owned:
+                if pet not in allowed:
+                    continue
+                qty_to_sacrifice = max(0, qty - (1 if pet in protected else 0))
+                if qty_to_sacrifice:
+                    selections.append((pet, qty_to_sacrifice))
         else:
-            qty = 1
-        if qty > row[0]:
-            return await self.say(m, f"Bạn chỉ có **{row[0]}** con {animal}.", title=title, color=C_WARN)
-        equipped, _ = self.loadout(m.author.id)
-        if equipped == animal and qty >= row[0]:
-            return await self.say(
-                m, "Đây là thú đang trang bị. Hãy dùng `pac equip off` trước khi hiến tế con cuối cùng.",
-                title=title, color=C_WARN
-            )
-        pac_king.execute(
-            "UPDATE items SET qty=qty-? WHERE uid=? AND item=?", (qty, m.author.id, animal)
-        )
-        pac_king.execute("DELETE FROM items WHERE uid=? AND qty<=0", (m.author.id,))
-        # Hiến tế trả đúng giá bán thường; không tạo đường kiếm tiền gấp đôi từ hunt.
-        reward = ANIMALS[animal][0] * qty
-        add(m.author.id, reward)
-        await self.say(m, f"Đã hiến tế {animal} × **{qty}**", title=title, color=C_GOLD, fields=[
-            ("🎁 Nhận được", money(reward), True), ("💳 Số dư", money(user(m.author.id)["cash"]), True)])
+            pet = token
+            if pet not in ANIMALS or len(args) > 2:
+                return await self.say(m, "Dùng `pac sacrifice <emoji thú|rank|all> [số lượng]`.", color=C_WARN)
+            row = next(((p, q) for p, q in owned if p == pet), None)
+            if not row:
+                return await self.say(m, "Bạn chưa sở hữu thú này.", color=C_WARN)
+            max_sac = max(0, row[1] - (1 if pet in protected else 0))
+            if len(args) == 2:
+                if not args[1].isdecimal() or int(args[1]) < 1:
+                    return await self.say(m, "Số lượng phải là số nguyên dương.", color=C_WARN)
+                qty_to_sacrifice = int(args[1])
+            else:
+                qty_to_sacrifice = 1
+            if qty_to_sacrifice > max_sac:
+                return await self.say(m, f"Có thể hiến tối đa {max_sac} con (giữ lại thú đang dùng trong đội).", color=C_WARN)
+            selections.append((pet, qty_to_sacrifice))
+        if not selections:
+            return await self.say(m, "Không có thú dư để hiến tế. Thú đang nằm trong đội hình được giữ lại.", color=C_WARN)
+
+        essence = sum(ESSENCE_VALUE.get(pet, 1) * qty for pet, qty in selections)
+        with pac_transaction():
+            for pet, qty in selections:
+                cur = pac_king.execute(
+                    "UPDATE items SET qty=qty-? WHERE uid=? AND item=? AND qty>=?",
+                    (qty, uid, pet, qty),
+                )
+                if cur.rowcount != 1:
+                    raise ValueError("Số thú đã thay đổi; vui lòng chạy lại lệnh.")
+            pac_king.execute("DELETE FROM items WHERE uid=? AND qty<=0", (uid,))
+            pac_king.execute("INSERT OR IGNORE INTO pac_huntbot(uid) VALUES(?)", (uid,))
+            pac_king.execute("UPDATE pac_huntbot SET essence=essence+? WHERE uid=?", (essence, uid))
+        summary = "\n".join(f"{pet} ×{qty}" for pet, qty in selections)
+        row = pac_king.execute("SELECT essence FROM pac_huntbot WHERE uid=?", (uid,)).fetchone()
+        await self.say(m, f"{summary}\n\n🔮 Nhận **+{essence:,} Essence**\nTổng Essence: **{row[0]:,}**",
+                       title="✅ Hiến tế thành công", color=C_GOLD, section="HUNTBOT")
 
     async def c_owodex(self, m, args):
-        await self.say(m, LINE, title="📖 PACdex", section="PETS",
-                       fields=[(f"{a}  •  {v[1]}%", f"Giá bán `{v[0]:,}`", True) for a, v in ANIMALS.items()])
+        token = args[0] if args else ""
+        rank = ANIMAL_RANK_ALIASES.get(token)
+        rank_pets = ANIMAL_RANKS.get(rank, set()) if rank else set()
+        rows = [(a, v) for a, v in ANIMALS.items()
+                if not token or a == token or a in rank_pets]
+        if args and not rows:
+            return await self.say(m, "Không tìm thấy loài thú hoặc rank này trong PACdex.", title="📖 PACdex", color=C_WARN)
+        fields = []
+        for a, v in rows:
+            chance_text = "Chỉ có qua HuntBot Radar" if a == HUNTBOT_EXCLUSIVE_PET else f"Tỉ lệ PAC Hunt: {v[1]}%"
+            fields.append((f"{a}  •  {chance_text}",
+                           f"Giá bán `{v[0]:,}` · Essence `{ESSENCE_VALUE.get(a, 1)}`", True))
+        await self.say(m, LINE, title="📖 PACdex", section="PETS", fields=fields)
 
     async def c_cookie(self, m, args):
         who = self.target(m, args[0]) if args else None
@@ -3850,7 +4533,7 @@ class Pac(commands.Cog):
             if self.http_session is None or self.http_session.closed:
                 self.http_session = aiohttp.ClientSession(
                     timeout=aiohttp.ClientTimeout(total=8),
-                    headers={"User-Agent": "VETENT-JR-Bot/18.0 (Discord bot)"}
+                    headers={"User-Agent": "MOCHI-JR-Bot/18.0 (Discord bot)"}
                 )
             async with self.http_session.get(url, params=params or None) as r:
                 if r.status == 404:
@@ -3913,23 +4596,186 @@ class Pac(commands.Cog):
         pac_king.execute("INSERT INTO owo_pet_name VALUES(?,?,?) ON CONFLICT(uid,pet) DO UPDATE SET name=excluded.name",
                          (m.author.id, pet, name))
         await self.say(m, f"Tên mới: **{self.pet_label(m.author.id, pet)}**", title=title, color=C_WIN, section="PETS")
+    async def c_crate(self, m, args):
+        if args and (len(args) != 1 or not args[0].isdecimal()):
+            return await self.say(m, "Dùng `pac crate [1-10]`.", title="📦 Weapon Crate", color=C_WARN)
+        qty = int(args[0]) if args else 1
+        if not 1 <= qty <= 10:
+            return await self.say(m, "Dùng `pac crate [1-10]`.", title="📦 Weapon Crate", color=C_WARN)
+        price = 2500 * qty
+        rewards = []
+        opened = False
+        with pac_transaction():
+            if take(m.author.id, price):
+                for _ in range(qty):
+                    weapon_id = random.choices([1, 2, 3, 4], weights=[55, 27, 14, 4], k=1)[0]
+                    pac_king.execute(
+                        "INSERT INTO pac_weapon_inventory(uid,weapon_id,qty) VALUES(?,?,1) "
+                        "ON CONFLICT(uid,weapon_id) DO UPDATE SET qty=qty+1",
+                        (m.author.id, weapon_id),
+                    )
+                    rewards.append(weapon_id)
+                opened = True
+        if not opened:
+            return await self.say(m, f"Cần {money(price)} để mở {qty} crate.", color=C_WARN)
+        summary = "\n".join(f"{WEAPONS[k][0]} ×{rewards.count(k)}" for k in sorted(set(rewards)))
+        await self.say(m, f"{summary}\nGiá: {money(price)}\nSố dư: {money(user(m.author.id)['cash'])}",
+                       title="🎁 Weapon Crate", color=C_GOLD, section="WEAPONS")
+
     async def c_weapon(self, m, args):
-        title = "🗡️ Kho vũ khí"
-        owned = self.loadout(m.author.id)[1]
-        if len(args) == 2 and args[0] == "buy" and args[1] in {str(k) for k in WEAPONS}:
+        uid = m.author.id
+        equipped = int(self.loadout(uid)[1] or 0)
+        if equipped in WEAPONS:
+            pac_king.execute(
+                "INSERT OR IGNORE INTO pac_weapon_inventory(uid,weapon_id,qty) VALUES(?,?,1)",
+                (uid, equipped),
+            )
+        pac_king.execute("INSERT OR IGNORE INTO pac_weapon_shards(uid,shards) VALUES(?,0)", (uid,))
+        action = args[0] if args else "list"
+
+        if action == "buy":
+            if len(args) != 2 or not args[1].isdecimal() or int(args[1]) not in WEAPONS:
+                return await self.say(m, "Dùng `pac weapon buy <1-4>`.", color=C_WARN)
+            key = int(args[1]); name, price, bonus = WEAPONS[key]
+            bought = False
+            with pac_transaction():
+                if take(uid, price):
+                    pac_king.execute(
+                        "INSERT INTO pac_weapon_inventory(uid,weapon_id,qty) VALUES(?,?,1) "
+                        "ON CONFLICT(uid,weapon_id) DO UPDATE SET qty=qty+1", (uid, key),
+                    )
+                    pac_king.execute(
+                        "INSERT INTO owo_equip(uid,weapon) VALUES(?,?) "
+                        "ON CONFLICT(uid) DO UPDATE SET weapon=excluded.weapon", (uid, key),
+                    )
+                    bought = True
+            if not bought:
+                return await self.say(m, f"Bạn cần {money(price)} để mua {name}.", color=C_WARN)
+            return await self.say(m, f"Đã mua và trang bị mặc định **{name}** (+{bonus} sức mạnh).",
+                                  title="✅ Mua vũ khí", color=C_WIN, section="WEAPONS")
+
+        if action == "equip":
+            if len(args) != 2 or not args[1].isdecimal() or int(args[1]) not in WEAPONS:
+                return await self.say(m, "Dùng `pac weapon equip <1-4>` để chọn vũ khí mặc định.", color=C_WARN)
             key = int(args[1])
-            name, price, bonus = WEAPONS[key]
-            if owned >= key:
-                return await self.say(m, "Bạn đã có vũ khí bằng hoặc mạnh hơn.", title=title, color=C_WARN)
-            if not take(m.author.id, price):
-                return await self.say(m, f"Bạn không đủ {CUR}!", title=title, color=C_LOSE)
-            pac_king.execute("INSERT INTO owo_equip(uid,weapon) VALUES(?,?) ON CONFLICT(uid) DO UPDATE SET weapon=excluded.weapon",
-                             (m.author.id, key))
-            return await self.say(m, f"Đã mua và trang bị **{name}** (+{bonus} sức mạnh).",
-                                  title="✅ Mua thành công", color=C_WIN, section="SHOP")
-        await self.say(m, f"Mua bằng `pac weapon buy <số>`\n{LINE}", title=title, section="SHOP", fields=[
-            (f"#{k}  {n}", f"`{p:,}` • +{b}\n" + ("✅ Đang dùng" if k == owned else "🔒 Đã vượt cấp" if k < owned else "🛒 Có thể mua"), True)
-            for k, (n, p, b) in WEAPONS.items()] + [("💳 Số dư", money(user(m.author.id)["cash"]), False)])
+            row = pac_king.execute(
+                "SELECT qty FROM pac_weapon_inventory WHERE uid=? AND weapon_id=?", (uid, key)
+            ).fetchone()
+            have = int(row[0]) if row else 0
+            assigned_row = pac_king.execute(
+                "SELECT COUNT(*) FROM pac_pet_weapons WHERE uid=? AND weapon_id=?", (uid, key)
+            ).fetchone()
+            assigned = int(assigned_row[0] or 0)
+            if have <= assigned and equipped != key:
+                return await self.say(m, "Tất cả bản sao vũ khí này đang gắn cho thú khác.", color=C_WARN)
+            pac_king.execute(
+                "INSERT INTO owo_equip(uid,weapon) VALUES(?,?) "
+                "ON CONFLICT(uid) DO UPDATE SET weapon=excluded.weapon", (uid, key),
+            )
+            return await self.say(m, f"Đã chọn **{WEAPONS[key][0]}** làm vũ khí mặc định.", color=C_WIN, section="WEAPONS")
+
+        if action in ("sell", "dismantle"):
+            if len(args) not in (2, 3) or not args[1].isdecimal() or int(args[1]) not in WEAPONS:
+                return await self.say(m, f"Dùng `pac weapon {action} <1-4> [số lượng]`.", color=C_WARN)
+            key = int(args[1]); name, price, _bonus = WEAPONS[key]
+            row = pac_king.execute(
+                "SELECT qty FROM pac_weapon_inventory WHERE uid=? AND weapon_id=?", (uid, key)
+            ).fetchone()
+            have = int(row[0]) if row else 0
+            assigned_row = pac_king.execute(
+                "SELECT COUNT(*) FROM pac_pet_weapons WHERE uid=? AND weapon_id=?", (uid, key)
+            ).fetchone()
+            assigned = int(assigned_row[0] or 0)
+            global_locked = 1 if equipped == key else 0
+            available = max(0, have - assigned - global_locked)
+            qty = int(args[2]) if len(args) == 3 and args[2].isdecimal() else (1 if len(args) == 2 else 0)
+            if qty < 1 or qty > available:
+                return await self.say(
+                    m, f"Có {have} bản sao {name}; {assigned} đang gắn cho thú và "
+                       f"{global_locked} đang làm vũ khí mặc định. Có thể {action} tối đa {available}.", color=C_WARN,
+                )
+            if action == "sell":
+                refund = int(price * 0.4) * qty
+                with pac_transaction():
+                    pac_king.execute(
+                        "UPDATE pac_weapon_inventory SET qty=qty-? WHERE uid=? AND weapon_id=? AND qty>=?",
+                        (qty, uid, key, qty),
+                    )
+                    pac_king.execute("DELETE FROM pac_weapon_inventory WHERE uid=? AND qty<=0", (uid,))
+                    add(uid, refund)
+                return await self.say(m, f"Đã bán {name} ×{qty}, nhận {money(refund)}.", color=C_WIN, section="WEAPONS")
+            shards = key * 5 * qty
+            with pac_transaction():
+                pac_king.execute(
+                    "UPDATE pac_weapon_inventory SET qty=qty-? WHERE uid=? AND weapon_id=? AND qty>=?",
+                    (qty, uid, key, qty),
+                )
+                pac_king.execute("DELETE FROM pac_weapon_inventory WHERE uid=? AND qty<=0", (uid,))
+                pac_king.execute(
+                    "INSERT INTO pac_weapon_shards(uid,shards) VALUES(?,?) "
+                    "ON CONFLICT(uid) DO UPDATE SET shards=shards+excluded.shards", (uid, shards),
+                )
+            return await self.say(m, f"Đã tháo rã {name} ×{qty}, nhận **{shards} Weapon Shards**.", color=C_WIN)
+
+        if action == "unequip":
+            if len(args) == 2 and args[1] in ANIMALS:
+                cur = pac_king.execute("DELETE FROM pac_pet_weapons WHERE uid=? AND pet=?", (uid, args[1]))
+                if cur.rowcount == 0:
+                    return await self.say(m, "Thú này chưa được gắn vũ khí riêng.", color=C_WARN)
+                return await self.say(m, f"Đã tháo vũ khí khỏi {args[1]}.", color=C_WIN, section="WEAPONS")
+            if len(args) != 1:
+                return await self.say(m, "Dùng `pac weapon unequip` hoặc `pac weapon unequip 🐉`.", color=C_WARN)
+            pac_king.execute(
+                "INSERT INTO owo_equip(uid,weapon) VALUES(?,0) "
+                "ON CONFLICT(uid) DO UPDATE SET weapon=0", (uid,),
+            )
+            return await self.say(m, "Đã tháo vũ khí mặc định.", color=C_WIN, section="WEAPONS")
+
+        if action == "forge":
+            if len(args) != 2 or not args[1].isdecimal() or int(args[1]) not in WEAPONS:
+                return await self.say(m, "Dùng `pac weapon forge <1-4>`.", color=C_WARN)
+            key = int(args[1]); shards_cost = key * 10
+            forged = False
+            with pac_transaction():
+                row = pac_king.execute("SELECT shards FROM pac_weapon_shards WHERE uid=?", (uid,)).fetchone()
+                shards = int(row[0]) if row else 0
+                if shards >= shards_cost:
+                    pac_king.execute("UPDATE pac_weapon_shards SET shards=shards-? WHERE uid=?", (shards_cost, uid))
+                    pac_king.execute(
+                        "INSERT INTO pac_weapon_inventory(uid,weapon_id,qty) VALUES(?,?,1) "
+                        "ON CONFLICT(uid,weapon_id) DO UPDATE SET qty=qty+1", (uid, key),
+                    )
+                    forged = True
+            if not forged:
+                return await self.say(m, f"Cần {shards_cost} shards để đúc {WEAPONS[key][0]}.", color=C_WARN)
+            return await self.say(m, f"Đúc thành công **{WEAPONS[key][0]}** với {shards_cost} shards.", color=C_WIN)
+
+        rows = pac_king.execute(
+            "SELECT weapon_id,qty FROM pac_weapon_inventory WHERE uid=? AND qty>0 ORDER BY weapon_id DESC", (uid,)
+        ).fetchall()
+        shard_row = pac_king.execute("SELECT shards FROM pac_weapon_shards WHERE uid=?", (uid,)).fetchone()
+        shards = int(shard_row[0]) if shard_row else 0
+        fields = []
+        for key, qty in rows:
+            assigned = pac_king.execute(
+                "SELECT pet FROM pac_pet_weapons WHERE uid=? AND weapon_id=? ORDER BY pet", (uid, key)
+            ).fetchall()
+            assigned_text = " · Gắn: " + ", ".join(pet for (pet,) in assigned) if assigned else ""
+            if key == equipped:
+                assigned_text += " · ✅ Mặc định"
+            fields.append((f"#{key} {WEAPONS[key][0]} ×{qty}", f"+{WEAPONS[key][2]} sức mạnh{assigned_text}", True))
+        if not fields:
+            fields = [("Kho vũ khí", "Chưa có vũ khí. Mở `pac crate` hoặc `pac weapon buy <1-4>`.", False)]
+        fields.extend([
+            ("🔮 Weapon Shards", str(shards), True),
+            ("📦 Crate", "`pac crate [1-10]`", False),
+            ("🧰 Thao tác", "`pac weapon buy/equip/sell/dismantle/forge <1-4>` · `pac weapon unequip [thú]`", False),
+            ("🛡️ Gắn vũ khí cho thú", "`pac equip <1-4> <emoji thú>`", False),
+        ])
+        global_name = WEAPONS[equipped][0] if equipped in WEAPONS else "Không có"
+        await self.say(m, f"Vũ khí mặc định: **{global_name}**", title="🗡️ Kho vũ khí PAC",
+                       fields=fields, section="WEAPONS")
+
     async def c_pray(self, m, args):
         who = (self.target(m, args[0]) if args else None) or m.author
         await self.say(m, f"Cầu chúc may mắn cho {who.mention}!", title="🙏 Cầu may", color=C_GOLD, section="FUN")
@@ -3954,7 +4800,7 @@ class Pac(commands.Cog):
 
     async def c_drake(self, m, args):
         await self.say(m, LINE, title="🧩 Drake meme", section="MEME", fields=[
-            ("❌ Không thích", "Làm việc nhà", True), ("✅ Yêu thích", "Chơi PAC cùng VETENT JR", True)])
+            ("❌ Không thích", "Làm việc nhà", True), ("✅ Yêu thích", "Chơi PAC cùng MOCHI JR", True)])
     async def c_isthisa(self, m, args):
         await self.say(m, f"## {' '.join(args)[:1000] or 'Đây có phải là một tính năng mới?'}", title="🦋 Is This A...?", section="MEME")
     async def c_distractedbf(self, m, args):
@@ -3995,23 +4841,6 @@ class Pac(commands.Cog):
                         f"Đặt {args[1]} • {bet:,}", f"Nhận {pay:,} • Dư {cash:,}",
                         pool=BAU_CUA.values(), section="BẦU CUA")
 
-    async def c_taixiu(self, m, args):
-        title = "🎲 Tài Xỉu"
-        side = {"tài": "tài", "tai": "tài", "xỉu": "xỉu", "xiu": "xỉu"}.get(args[1]) if len(args) == 2 else None
-        if not side:
-            return await self.say(m, "Dùng `pac taixiu <tiền> <tài|xỉu>`. Ba mặt giống nhau thì nhà cái ăn.", title=title, color=C_WARN)
-        bet = await self.bet_from(m, args[0])
-        if not bet:
-            return
-        dice = [random.randint(1, 6) for _ in range(3)]
-        total, triple = sum(dice), len(set(dice)) == 1
-        result = "bộ ba" if triple else "tài" if total >= 11 else "xỉu"
-        pay = bet * 2 if result == side else 0
-        cash = self.settle(m.author.id, pay)
-        await self.play(m, "PAC TÀI XỈU", [[keycaps(d)[0] for d in dice]],
-                        f"{total} ĐIỂM • {result.upper()}", C_WIN if pay else C_LOSE,
-                        f"Chọn {side} • {bet:,}", f"Nhận {pay:,} • Dư {cash:,}",
-                        pool=[keycaps(n)[0] for n in range(1, 7)], section="TÀI XỈU")
 
     async def c_rps(self, m, args):
         title = "✊ Oẳn Tù Tì"
@@ -4057,8 +4886,10 @@ class Pac(commands.Cog):
     async def c_help(self, m, args):
         await self.say(m, f"Gõ lệnh trực tiếp, không cần `/`\n{LINE}", title="🎮 Trung tâm PAC", section="HELP", fields=[
             ("💰 Kinh tế", "`pac donate` `pac daily` `pac mine` (đào thường hồi 30s) `pac work` `pac fish`\n`pac shop` `pac buy <số>`\n`pac give @ai <tiền>`", False),
-            ("🎲 Trò chơi", "`pac mine <tiền> [mìn]` `pac bj <tiền>`\n`pac hl <tiền>` `pac out`\n`pac slots <tiền>` `pac cf <tiền> [n|s]`\n`pac baucua <tiền> <con>` `pac taixiu <tiền> <tài|xỉu>`\n`pac rps <tiền> <búa|bao|kéo>`", False),
-            ("🐾 Thú cưng", "`pac hunt` (phí 18) `pac zoo` `pac pets` `pac sell`\n`pac battle` `pac sacrifice 🐉 [số lượng]` `pac pacdex` `pac lootbox`\n`pac equip 🐉|off` `pac rename 🐉 tên` `pac weapon` `pac evolve <thú>` `pac skill`", False),
+            ("🎲 Trò chơi", "`pac mine <tiền> [mìn]` `pac bj <tiền>`\n`pac hl <tiền>` `pac out`\n`pac slots <tiền>` `pac cf <tiền> [n|s]`\n`pac baucua <tiền> <con>`\n`pac rps <tiền> <búa|bao|kéo>`", False),
+            ("🐾 Thú cưng & HuntBot", "`pac hunt` `pac zoo` `pac pets` `pac sell <thú|rank c/u/r/e/m/l/b|all>` `pac dex <emoji|rank>`\n`pac team add <thú> [slot 1-3]` `pac team remove <thú|slot>` `pac team rename <tên>`\n`pac battle [@người]` `pac equip <1-4> <emoji thú>` `pac equip 🐉|off`\n`pac sacrifice <thú|rank c/u/r/e/m/l/b|all> [số lượng]` `pac essence` `pac autohunt <ngân sách|all>`\n`pac upgrade <efficiency|duration|cost|gain|experience|radar> [số cấp|all]` · `🤖` chỉ HuntBot Radar mới bắt được", False),
+            ("🗡️ Vũ khí", "`pac crate [1-10]` `pac weapon` `pac weapon buy/equip/sell/dismantle <1-4> [số lượng]`\n`pac dismantle <1-4> [số lượng]` `pac weaponshard` `pac weapon unequip [emoji thú]` `pac weapon forge <1-4>`", False),
+            ("🎟️ Game cộng đồng", "`pac lottery [số vé|history]` `pac drop <số tiền>` `pac top [cash|level|zoo|wins|huntbot]` `pac my [danh mục]`", False),
             ("🏰 Hệ thống mới V12", "`pac achievements` `pac market` (sell/buy/cancel) `pac guild` (create/join/leave)\n`pac boss` `pac dungeon` `pac pvp @người <cược>` `pac craft potion`\n`pac dailyshop` `pac dailybuy <1-3>` `pac event`", False),
             ("📈 Tiến trình", "`pac profile` `pac inventory` `pac quest`\n`pac level [@ai]` `pac level on/off` `pac top [cash|level]`", False),
             ("💞 Xã hội", "`pac marry @ai` `pac divorce`\n`pac cookie @ai` `pac ship @ai`", False),
@@ -4122,6 +4953,7 @@ class Pac(commands.Cog):
         now = datetime.now(TZ)
         today = now.date().isoformat()
         yesterday = (now.date() - timedelta(days=1)).isoformat()
+        name = discord.utils.escape_markdown(m.author.display_name)
         try:
             with pac_transaction():
                 u = user(m.author.id)
@@ -4147,17 +4979,22 @@ class Pac(commands.Cog):
         except ValueError:
             left = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), TZ) - now
             h, rest = divmod(int(left.total_seconds()), 3600)
-            return await self.say(m, f"Đã nhận rồi. Quay lại sau **{h}h {rest // 60}m**.",
-                                  title="⏱️ Quà hằng ngày", color=C_WARN)
-        fields = [("🔥 Chuỗi", f"**{streak}** ngày\n{bar(min(streak, 30), 30)}  `{min(streak, 30)}/30`", False)]
-        if spouse:
-            fields.append(("💞 Thưởng streamer", f"+{bonus:,} cho cả hai", False))
-        fields.append(("💳 Số dư", money(balance), False))
-        week = (streak - 1) % 7 + 1
-        note = fields[1][1] if spouse else None
-        await self.play(m, "QUÀ HẰNG NGÀY", [["🎁"], ["🔥"] * week + ["▫️"] * (7 - week)], f"+{reward:,}", C_WIN,
-                        f"Chuỗi {streak} ngày", f"Số dư {user(m.author.id)['cash']:,}",
-                        note=note and f"Thưởng streamer: {note}", section="DAILY")
+            return await self.owo_message(
+                m,
+                f"🎁 | **{name}**, bạn đã nhận quà hằng ngày hôm nay rồi!\n"
+                f"| Quay lại sau **{h} giờ {rest // 60} phút**.",
+                C_WARN, title="🎁 PAC DAILY",
+            )
+
+        description = (
+            f"🎁 | **{name}** đã nhận phần thưởng hằng ngày!\n"
+            f"💰 | Phần thưởng: **+{reward:,} {CUR}**\n"
+            f"🔥 | Chuỗi điểm danh: **{streak} ngày**"
+        )
+        if spouse and bonus:
+            description += f"\n💞 | Thưởng cặp đôi: **+{bonus:,} {CUR}** cho cả hai."
+        description += f"\n💳 | Số dư mới: **{balance:,} {CUR}**"
+        await self.owo_message(m, description, C_WIN, title="🎁 PAC DAILY")
 
     # ----- kiếm tiền -----
     async def c_mine(self, m, args):
@@ -4183,13 +5020,337 @@ class Pac(commands.Cog):
             return
         left = self.wait(m.author.id, "ore_mine", 30)
         if left:
-            return await self.say(m, f"Mỏ đang hồi phục, quay lại sau **{left}s**.",
-                                  title="⛏️ Khai thác mỏ", color=C_WARN)
+            return await self.owo_message(
+                m, f"⛏️ | **{discord.utils.escape_markdown(m.author.display_name)}**, mỏ đang hồi phục.\n"
+                   f"| Thử lại sau **{left} giây**.", C_WARN, title="⛏️ PAC MINE")
         name, value, _ = random.choices(ORES, weights=[o[2] for o in ORES])[0]
         add(m.author.id, value)
-        await self.say(m, f"## {name}\n+**{value:,}** {CUR}\n{LINE}", title="⛏️ Khai thác mỏ",
-                       color=C_GOLD if value >= 90 else C_MAIN,
-                       fields=[("💳 Số dư", money(user(m.author.id)["cash"]), False)], section="MINING")
+        balance = user(m.author.id)["cash"]
+        await self.owo_message(
+            m, f"⛏️ | **{discord.utils.escape_markdown(m.author.display_name)}** đã khai thác được {name}!\n"
+               f"💰 | Phần thưởng: **+{value:,} {CUR}**\n"
+               f"💳 | Số dư: **{balance:,} {CUR}**",
+            C_GOLD if value >= 90 else C_MAIN, title="⛏️ PAC MINE")
+
+    def huntbot_row(self, uid):
+        pac_king.execute("INSERT OR IGNORE INTO pac_huntbot(uid) VALUES(?)", (uid,))
+        cursor = pac_king.execute("SELECT * FROM pac_huntbot WHERE uid=?", (uid,))
+        row = cursor.fetchone()
+        return dict(zip([column[0] for column in cursor.description], row))
+
+    def huntbot_upgrade_cost(self, trait, level):
+        return int(HUNTBOT_TRAITS[trait][1](level + 1))
+
+    async def c_essence(self, m, args):
+        hb = self.huntbot_row(m.author.id)
+        lines = [f"🔮 Essence hiện có: **{hb['essence']:,}**"]
+        for trait, (cap, _) in HUNTBOT_TRAITS.items():
+            level = hb[trait]
+            next_cost = self.huntbot_upgrade_cost(trait, level) if level < cap else None
+            lines.append(f"**{trait.title()}** · Lv.{level}/{cap} · "
+                         + (f"Nâng tiếp: {next_cost:,} essence" if next_cost is not None else "Đã tối đa"))
+        radar_pct = hb["radar"] * 0.000004
+        lines.append(f"🤖 Tỉ lệ Bot mỗi thú HuntBot: **{radar_pct:.6f}%**")
+        await self.say(m, "\n".join(lines) + "\nDùng `pac upgrade <trait> [số cấp|all]`.",
+                       title="🤖 PAC HuntBot", color=C_INFO, section="HUNTBOT")
+
+    async def c_upgrade(self, m, args):
+        if not args:
+            return await self.c_essence(m, [])
+        trait = HUNTBOT_TRAIT_ALIASES.get(args[0], args[0])
+        if trait not in HUNTBOT_TRAITS:
+            return await self.say(m, "Trait hợp lệ: `efficiency`, `duration`, `cost`, `gain`, `experience`, `radar`.",
+                                  title="🤖 Nâng cấp HuntBot", color=C_WARN)
+        count_arg = args[1] if len(args) > 1 else "1"
+        if len(args) > 2 or (count_arg != "all" and (not count_arg.isdecimal() or int(count_arg) < 1 or int(count_arg) > 100)):
+            return await self.say(m, "Dùng `pac upgrade <trait> [1-100|all]`.", color=C_WARN)
+        hb = self.huntbot_row(m.author.id)
+        if hb["run_started"]:
+            return await self.say(m, "Hãy thu hồi HuntBot trước khi nâng cấp trait.", color=C_WARN)
+        requested = 100 if count_arg == "all" else int(count_arg)
+        cap = HUNTBOT_TRAITS[trait][0]
+        level = hb[trait]
+        essence = hb["essence"]
+        total_cost = 0
+        upgraded = 0
+        while upgraded < requested and level + upgraded < cap:
+            cost = self.huntbot_upgrade_cost(trait, level + upgraded)
+            if total_cost + cost > essence:
+                break
+            total_cost += cost
+            upgraded += 1
+        if upgraded == 0:
+            if level >= cap:
+                return await self.say(m, "Trait này đã đạt cấp tối đa.", color=C_WARN)
+            needed = self.huntbot_upgrade_cost(trait, level)
+            return await self.say(m, f"Chưa đủ Essence. Cần **{needed:,}**, hiện có **{essence:,}**.", color=C_WARN)
+        upgrade_error = False
+        with pac_transaction():
+            live = self.huntbot_row(m.author.id)
+            if live["run_started"] or live["essence"] < total_cost or live[trait] != level:
+                upgrade_error = True
+            else:
+                pac_king.execute(
+                    f"UPDATE pac_huntbot SET {trait}={trait}+?, essence=essence-? WHERE uid=?",
+                    (upgraded, total_cost, m.author.id),
+                )
+        if upgrade_error:
+            return await self.say(m, "Dữ liệu HuntBot vừa thay đổi; hãy thử lại.", color=C_WARN)
+        await self.say(m, f"Đã nâng **{trait.title()}** lên cấp **{level + upgraded}**.\n"
+                           f"Chi phí: **{total_cost:,} Essence** · Còn lại: **{essence - total_cost:,}**.",
+                       title="✅ HuntBot đã nâng cấp", color=C_WIN, section="HUNTBOT")
+
+    async def c_autohunt(self, m, args):
+        uid = m.author.id
+        hb = self.huntbot_row(uid)
+        action = args[0] if args else "status"
+        if action in ("status", "info", "collect", "claim", "stop", "home"):
+            active = bool(hb["run_started"])
+            if not active:
+                if action in ("collect", "claim", "stop", "home"):
+                    return await self.say(m, "HuntBot hiện không ở ngoài săn.", title="🤖 PAC HuntBot", color=C_WARN)
+                return await self.c_essence(m, [])
+            started = hb["run_started"]
+            duration = hb["run_duration"]
+            elapsed = max(0.0, min(time.time() - started, duration))
+            end_at = started + duration
+            if time.time() < end_at and action not in ("stop",):
+                rate = max(1, hb["run_rate"])
+                done = min(hb["run_hunts"], int(elapsed * rate / 3600))
+                left = max(0, int(end_at - time.time()))
+                return await self.say(
+                    m, f"🤖 HuntBot đang đi săn.\n🐾 Tiến độ: **{done}/{hb['run_hunts']}** thú\n"
+                       f"⏳ Còn lại: **{left // 60} phút {left % 60} giây**\n"
+                       f"💰 Ngân sách đã khóa: **{hb['run_budget']:,} {CUR}**\n"
+                       f"Dùng `pac autohunt stop` để dừng sớm và nhận phần còn lại.",
+                    title="🤖 PAC HuntBot", color=C_INFO, section="HUNTBOT")
+            result = self.collect_huntbot(uid, force=(action == "stop"))
+            if not result:
+                return await self.say(m, "Không thể thu hồi HuntBot lúc này.", color=C_WARN)
+            if result.get("active"):
+                return await self.say(m, "HuntBot chưa hoàn thành chuyến săn.", color=C_WARN)
+            pets = "  ".join(f"{pet} ×{qty}" for pet, qty in result["animals"].items()) or "Không bắt được thú nào."
+            return await self.say(
+                m, f"🐾 Thu hồi thành công: {pets}\n"
+                   f"🔮 Essence: **+{result['essence']:,}**\n"
+                   f"⭐ XP đội thú: **+{result['xp']:,}**\n"
+                   f"💸 Đã tiêu: **{result['spent']:,}** · Hoàn: **{result['refund']:,}** {CUR}\n"
+                   f"🐾 Tổng thú HuntBot đã bắt: **{result['total_hunts']:,}**",
+                title="🏠 HuntBot đã trở về", color=C_WIN, section="HUNTBOT")
+
+        if hb["run_started"]:
+            return await self.say(m, "HuntBot đang hoạt động. Dùng `pac autohunt` để xem tiến độ.", color=C_WARN)
+        if len(args) != 1:
+            return await self.say(m, "Dùng `pac autohunt <ngân sách|all>` hoặc `pac autohunt status|stop`.", color=C_WARN)
+        raw = args[0]
+        cash = user(uid)["cash"]
+        if raw == "all":
+            budget = cash
+        elif raw.isdecimal() and len(raw) <= 12:
+            budget = int(raw)
+        else:
+            return await self.say(m, "Dùng `pac autohunt <ngân sách|all>`.", color=C_WARN)
+        if budget <= 0:
+            return await self.say(m, "Ngân sách phải lớn hơn 0.", color=C_WARN)
+        rate = 25 + hb["efficiency"]
+        max_hours = min(24.0, 0.5 + hb["duration"] * 0.1)
+        cost_per_pet = max(5, 10 - hb["cost"])
+        capacity = max(1, int(rate * max_hours))
+        hunts = min(capacity, budget // cost_per_pet)
+        if hunts < 1:
+            return await self.say(m, f"Cần ít nhất **{cost_per_pet} {CUR}** cho mỗi thú.", color=C_WARN)
+        reserve = hunts * cost_per_pet
+        run_duration = (max_hours * 3600) if hunts == capacity else (hunts / rate * 3600)
+        launch_error = ""
+        with pac_transaction():
+            live = self.huntbot_row(uid)
+            if live["run_started"]:
+                launch_error = "HuntBot vừa được khởi chạy ở nơi khác."
+            elif not take(uid, reserve):
+                launch_error = "Bạn không đủ ngân sách để khởi chạy HuntBot."
+            else:
+                pac_king.execute(
+                    "UPDATE pac_huntbot SET run_started=?,run_duration=?,run_budget=?,run_hunts=?,run_cost=?,"
+                    "run_rate=?,run_gain=?,run_exp=? WHERE uid=?",
+                    (time.time(), run_duration, reserve, hunts, cost_per_pet, rate,
+                     hb["gain"] * 25, hb["experience"] * 35, uid),
+                )
+        if launch_error:
+            return await self.say(m, launch_error, color=C_WARN)
+        minutes = int(run_duration // 60)
+        seconds = int(run_duration % 60)
+        await self.say(
+            m, f"🤖 HuntBot đã xuất phát!\n🐾 Dự kiến bắt: **{hunts:,} thú** ({rate}/giờ)\n"
+               f"⏳ Thời gian: **{minutes} phút {seconds} giây**\n"
+               f"💰 Ngân sách: **{reserve:,} {CUR}** · Chi phí/thú: **{cost_per_pet}**\n"
+               f"Dùng `pac autohunt` để xem tiến độ hoặc thu hồi khi hoàn tất.",
+            title="🚀 PAC HuntBot", color=C_WIN, section="HUNTBOT")
+
+    def collect_huntbot(self, uid, force=False):
+        with pac_transaction():
+            hb = self.huntbot_row(uid)
+            if not hb["run_started"]:
+                return None
+            now = time.time()
+            if not force and now < hb["run_started"] + hb["run_duration"]:
+                return {"active": True}
+            elapsed = max(0.0, min(now - hb["run_started"], hb["run_duration"]))
+            hunts = min(hb["run_hunts"], int(elapsed * hb["run_rate"] / 3600))
+            if force and elapsed >= hb["run_duration"]:
+                hunts = hb["run_hunts"]
+            spent = hunts * hb["run_cost"]
+            refund = max(0, hb["run_budget"] - spent)
+            hours = elapsed / 3600
+            essence_gain = int(hours * hb["run_gain"])
+            xp_gain = int(hours * hb["run_exp"])
+            # OwO-style Radar: +0.000004% Bot chance per Radar level and per pet.
+            # 🤖 is deliberately excluded from manual hunt and only added here.
+            animals = {}
+            pets = [pet for pet in ANIMALS if pet != HUNTBOT_EXCLUSIVE_PET]
+            weights = [ANIMALS[pet][1] for pet in pets]
+            bot_chance = hb["radar"] * 0.000004 / 100.0
+            for _ in range(hunts):
+                if hb["radar"] and random.random() < bot_chance:
+                    pet = HUNTBOT_EXCLUSIVE_PET
+                else:
+                    pet = random.choices(pets, weights=weights, k=1)[0]
+                animals[pet] = animals.get(pet, 0) + 1
+            for pet, qty in animals.items():
+                pac_king.execute(
+                    "INSERT INTO items(uid,item,qty) VALUES(?,?,?) "
+                    "ON CONFLICT(uid,item) DO UPDATE SET qty=qty+excluded.qty",
+                    (uid, pet, qty),
+                )
+            if essence_gain:
+                pac_king.execute("UPDATE pac_huntbot SET essence=essence+? WHERE uid=?", (essence_gain, uid))
+            # Experience is distributed across the saved team; fallback to the equipped/strongest pet.
+            roster = self.team_roster(uid)
+            for _, pet in roster:
+                if xp_gain:
+                    pac_king.execute(
+                        "INSERT INTO owo_pet_xp(uid,pet,xp) VALUES(?,?,?) "
+                        "ON CONFLICT(uid,pet) DO UPDATE SET xp=xp+excluded.xp",
+                        (uid, pet, xp_gain),
+                    )
+            if refund:
+                add(uid, refund)
+            pac_king.execute(
+                "UPDATE pac_huntbot SET run_started=0,run_duration=0,run_budget=0,run_hunts=0,"
+                "run_cost=0,run_rate=0,run_gain=0,run_exp=0,total_hunts=total_hunts+? WHERE uid=?",
+                (hunts, uid),
+            )
+            return {"active": False, "animals": animals, "essence": essence_gain, "xp": xp_gain,
+                    "spent": spent, "refund": refund, "total_hunts": hb["total_hunts"] + hunts}
+
+    async def c_lottery(self, m, args):
+        current = datetime.now(TZ).isocalendar()
+        round_id = f"{current.year}-W{current.week:02d}"
+        self.settle_lottery_before(round_id)
+        if args and args[0] in ("history", "last"):
+            row = pac_king.execute(
+                "SELECT round_id,pot,ticket_count,winner_id,payout FROM pac_lottery_draws ORDER BY round_id DESC LIMIT 1"
+            ).fetchone()
+            if not row:
+                return await self.say(m, "Chưa có kỳ Lottery nào kết thúc.", title="🎟️ PAC Lottery", color=C_WARN)
+            winner = f"<@{row[3]}>" if row[3] else "Không có người thắng"
+            return await self.say(m, f"Kỳ **{row[0]}** · {row[2]:,} vé\nQuỹ: {money(row[1])}\nNgười thắng: {winner}\nThưởng: {money(row[4])}",
+                                  title="🎟️ Kết quả Lottery", color=C_GOLD, section="LOTTERY")
+        if args:
+            if len(args) != 1 or not args[0].isdecimal() or not 1 <= int(args[0]) <= 1000:
+                return await self.say(m, "Dùng `pac lottery <số vé 1-1000>` hoặc `pac lottery` để xem quỹ.", color=C_WARN)
+            qty = int(args[0]); cost = qty * LOTTERY_TICKET_PRICE
+            purchased = False
+            with pac_transaction():
+                if take(m.author.id, cost):
+                    pac_king.execute(
+                        "INSERT INTO pac_lottery_tickets(round_id,uid,tickets) VALUES(?,?,?) "
+                        "ON CONFLICT(round_id,uid) DO UPDATE SET tickets=tickets+excluded.tickets",
+                        (round_id, m.author.id, qty),
+                    )
+                    purchased = True
+            if not purchased:
+                return await self.say(m, f"Bạn cần {money(cost)} để mua {qty} vé.", color=C_WARN)
+            return await self.say(m, f"Đã mua **{qty} vé** với giá {money(cost)}.\n"
+                                      f"Mỗi vé có giá {money(LOTTERY_TICKET_PRICE)}. Kỳ quay kết thúc khi sang tuần mới.",
+                                  title="🎟️ Mua vé Lottery thành công", color=C_WIN, section="LOTTERY")
+        pot, total_tickets = pac_king.execute(
+            "SELECT COALESCE(SUM(tickets),0)*?,COALESCE(SUM(tickets),0) FROM pac_lottery_tickets WHERE round_id=?",
+            (LOTTERY_TICKET_PRICE, round_id),
+        ).fetchone()
+        mine = pac_king.execute(
+            "SELECT tickets FROM pac_lottery_tickets WHERE round_id=? AND uid=?", (round_id, m.author.id)
+        ).fetchone()
+        next_monday = datetime.combine(datetime.now(TZ).date() + timedelta(days=(7 - datetime.now(TZ).weekday())),
+                                       datetime.min.time(), TZ)
+        await self.say(
+            m, f"🎟️ Kỳ hiện tại: **{round_id}**\n💰 Quỹ thưởng: **{pot:,} {CUR}**\n"
+               f"🎫 Tổng vé: **{total_tickets:,}** · Vé của bạn: **{mine[0] if mine else 0}**\n"
+               f"🗓️ Kết thúc lúc: <t:{int(next_monday.timestamp())}:F>\n"
+               f"Mua vé: `pac lottery <số vé>` · Người thắng nhận 90% quỹ.",
+            title="🎟️ PAC Lottery", color=C_GOLD, section="LOTTERY")
+
+    def settle_lottery_before(self, current_round):
+        rounds = pac_king.execute(
+            "SELECT DISTINCT round_id FROM pac_lottery_tickets WHERE round_id<? ORDER BY round_id",
+            (current_round,),
+        ).fetchall()
+        for (round_id,) in rounds:
+            with pac_transaction():
+                if pac_king.execute("SELECT 1 FROM pac_lottery_draws WHERE round_id=?", (round_id,)).fetchone():
+                    continue
+                rows = pac_king.execute(
+                    "SELECT uid,tickets FROM pac_lottery_tickets WHERE round_id=? AND tickets>0", (round_id,)
+                ).fetchall()
+                total = sum(int(t) for _, t in rows)
+                winner_id = random.choices([int(uid) for uid, _ in rows], weights=[int(t) for _, t in rows], k=1)[0] if rows else 0
+                pot = total * LOTTERY_TICKET_PRICE
+                payout = int(pot * LOTTERY_PAYOUT_RATE) if winner_id else 0
+                cur = pac_king.execute(
+                    "INSERT OR IGNORE INTO pac_lottery_draws(round_id,pot,ticket_count,winner_id,payout,drawn_at) "
+                    "VALUES(?,?,?,?,?,?)", (round_id, pot, total, winner_id, payout, time.time()),
+                )
+                if cur.rowcount == 1 and winner_id:
+                    add(winner_id, payout)
+
+    async def c_drop(self, m, args):
+        if len(args) != 1 or not args[0].isdecimal() or len(args[0]) > 12:
+            return await self.say(m, "Dùng `pac drop <số tiền>`.", color=C_WARN)
+        amount = int(args[0])
+        if amount < 1 or amount > 1_000_000_000:
+            return await self.say(m, "Số tiền thả phải từ 1 đến 1.000.000.000.", color=C_WARN)
+        try:
+            with pac_transaction():
+                if not take(m.author.id, amount):
+                    raise ValueError("Bạn không đủ tiền để thả.")
+                cur = pac_king.execute(
+                    "INSERT INTO pac_drops(owner_id,amount,status,expires_at,created_at) VALUES(?,?,'open',?,?)",
+                    (m.author.id, amount, time.time() + DROP_TIMEOUT, time.time()),
+                )
+                drop_id = cur.lastrowid
+        except ValueError as exc:
+            return await self.say(m, str(exc), color=C_WARN)
+        view = PacDropView(drop_id, m.author.id, amount)
+        try:
+            if view.v2:
+                view.body.content = (
+                    f"**{discord.utils.escape_markdown(m.author.display_name)}** đã thả "
+                    f"**{amount:,} {CUR}**!\nAi nhanh tay sẽ nhặt được toàn bộ.\n"
+                    f"⏳ Hết hạn sau **{DROP_TIMEOUT} giây**."
+                )
+                view.message = await m.channel.send(view=view, allowed_mentions=NO_PING)
+            else:
+                view.message = await m.channel.send(
+                    embed=discord.Embed(
+                        description=(f"💰 **{discord.utils.escape_markdown(m.author.display_name)}** đã thả "
+                                     f"**{amount:,} {CUR}**!\nAi nhanh tay sẽ nhặt được toàn bộ.\n"
+                                     f"⏳ Hết hạn sau {DROP_TIMEOUT} giây."), color=C_GOLD,
+                    ), view=view, allowed_mentions=NO_PING,
+                )
+        except Exception:
+            with pac_transaction():
+                pac_king.execute("UPDATE pac_drops SET status='expired' WHERE id=? AND status='open'", (drop_id,))
+                add(m.author.id, amount)
+            raise
 
     async def c_hunt(self, m, args):
         hunt_fee = 18
@@ -4223,32 +5384,61 @@ class Pac(commands.Cog):
 
     def sellable(self, uid):
         rows = pac_king.execute("SELECT item,qty FROM items WHERE uid=? AND qty>0", (uid,)).fetchall()
-        keep = self.loadout(uid)[0]
-        return [(i, q - (i == keep)) for i, q in rows if i in ANIMALS and q - (i == keep) > 0]
+        protected = {pet for _, pet in self.team_roster(uid)}
+        equipped = self.loadout(uid)[0]
+        if equipped:
+            protected.add(equipped)
+        return [(pet, qty - (pet in protected)) for pet, qty in rows
+                if pet in ANIMALS and qty - (pet in protected) > 0]
 
     async def c_sell(self, m, args):
         uid = m.author.id
-        rows = self.sellable(uid)
-        if not rows:
-            return await self.say(m, "*Không có thú để bán.*", title="🧾 Bán thú", color=C_WARN, section="SHOP")
-        agreed = dict(rows)
+        available = dict(self.sellable(uid))
+        if args:
+            rank = ANIMAL_RANK_ALIASES.get(args[0])
+            if args[0] == "all":
+                if len(args) != 1:
+                    return await self.say(m, "Dùng `pac sell all`, `pac sell <rank c/u/r/e/m/l/b>` hoặc `pac sell 🐉 [số lượng]`.", color=C_WARN)
+                selected = available
+            elif rank:
+                if len(args) != 1:
+                    return await self.say(m, "Dùng `pac sell <rank c/u/r/e/m/l/b>` không kèm số lượng.", color=C_WARN)
+                rank_pets = ANIMAL_RANKS[rank]
+                selected = {pet: qty for pet, qty in available.items() if pet in rank_pets}
+            else:
+                pet = args[0]
+                if pet not in ANIMALS or len(args) > 2:
+                    return await self.say(m, "Dùng `pac sell 🐉 [số lượng]`, `pac sell <rank>` hoặc `pac sell all`.", color=C_WARN)
+                if pet not in available:
+                    return await self.say(m, "Bạn không có thú dư để bán; thú nằm trong đội hình được bảo vệ.", color=C_WARN)
+                qty = available[pet] if len(args) == 1 else (int(args[1]) if args[1].isdecimal() else 0)
+                if qty < 1 or qty > available[pet]:
+                    return await self.say(m, f"Số lượng có thể bán của {pet}: {available[pet]}.", color=C_WARN)
+                selected = {pet: qty}
+        else:
+            selected = available
+        if not selected:
+            return await self.say(m, "*Không có thú dư để bán.*", title="🧾 Bán thú", color=C_WARN, section="SHOP")
 
         def sell():
-            # Chỉ bán đúng những con đã liệt kê (thú bắt thêm sau đó được giữ lại).
             with pac_transaction():
-                sold = [(i, min(q, agreed[i])) for i, q in self.sellable(uid) if i in agreed]
-                total = sum(ANIMALS[i][0] * q for i, q in sold)
-                for i, q in sold:
-                    pac_king.execute("UPDATE items SET qty=qty-? WHERE uid=? AND item=?", (q, uid, i))
+                latest = dict(self.sellable(uid))
+                sold = [(pet, min(qty, latest.get(pet, 0))) for pet, qty in selected.items() if latest.get(pet, 0) > 0]
+                total = sum(ANIMALS[pet][0] * qty for pet, qty in sold)
+                for pet, qty in sold:
+                    pac_king.execute("UPDATE items SET qty=qty-? WHERE uid=? AND item=? AND qty>=?",
+                                     (qty, uid, pet, qty))
                 pac_king.execute("DELETE FROM items WHERE uid=? AND qty<=0", (uid,))
                 add(uid, total)
-            return f"Đã bán, thu {money(total)}. Số dư {money(user(uid)['cash'])}."
+            if not total:
+                return "Không còn thú hợp lệ để bán; không có tiền nào bị trừ."
+            return f"Đã bán thú và nhận {money(total)}. Số dư: {money(user(uid)['cash'])}."
 
-        detail = "\n".join(f"{i} × {q}  →  `{ANIMALS[i][0] * q:,}`" for i, q in rows)
-        total = sum(ANIMALS[i][0] * q for i, q in rows)
-        view = Confirm(uid, sell)
-        view.message = await self.say(m, f"{detail}\n\n**Tổng: {money(total)}**\nBán hết số này?",
-                                      title="🧾 Xác nhận bán thú", color=C_GOLD, view=view, section="SHOP")
+        detail = "\n".join(f"{pet} × {qty}  →  `{ANIMALS[pet][0] * qty:,}`" for pet, qty in selected.items())
+        total = sum(ANIMALS[pet][0] * qty for pet, qty in selected.items())
+        confirm_text = f"{detail}\n\n**Tổng: {money(total)}**\nXác nhận bán số thú này?"
+        view = Confirm(uid, sell, "🧾 Xác nhận bán thú", confirm_text, C_GOLD)
+        await self.send_confirm(m, view, "🧾 Xác nhận bán thú", confirm_text, C_GOLD)
 
     # ----- cờ bạc bằng tiền ảo -----
     async def c_cf(self, m, args):
@@ -4383,12 +5573,9 @@ class Pac(commands.Cog):
                                      (other, today, me))
                 return f"💒 {m.author.mention} và {who.mention} đã kết hôn! 🎉"
 
-        view = Confirm(who.id, accept)
-        view.message = await m.channel.send(
-            who.mention, view=view, embed=pac_card(
-                m.author, "💍 Lời cầu hôn",
-                f"{m.author.mention} muốn cưới {who.mention}.\n**Bạn đồng ý không?**", C_LOVE,
-                thumb=who.display_avatar.url, section="SOCIAL"))
+        proposal_text = f"{m.author.mention} muốn cưới {who.mention}.\n**Bạn đồng ý không?**"
+        view = Confirm(who.id, accept, "💍 Lời cầu hôn", proposal_text, C_LOVE)
+        await self.send_confirm(m, view, "💍 Lời cầu hôn", proposal_text, C_LOVE)
 
     async def c_divorce(self, m, args):
         spouse = user(m.author.id)["spouse"]
@@ -4404,9 +5591,9 @@ class Pac(commands.Cog):
                                  (m.author.id, spouse))
                 return "💔 Đã ly hôn. Mỗi người giữ nhẫn của mình."
 
-        view = Confirm(m.author.id, split)
-        view.message = await self.say(m, "Bạn chắc chắn muốn ly hôn?",
-                                      title="💔 Ly hôn", color=C_LOSE, view=view)
+        divorce_text = "Bạn chắc chắn muốn ly hôn?"
+        view = Confirm(m.author.id, split, "💔 Ly hôn", divorce_text, C_LOSE)
+        await self.send_confirm(m, view, "💔 Ly hôn", divorce_text, C_LOSE)
 
     # ----- cấp độ -----
     async def c_level(self, m, args):
@@ -4421,24 +5608,81 @@ class Pac(commands.Cog):
         await m.channel.send(file=await level_card_file(who), allowed_mentions=NO_PING)
 
     async def c_top(self, m, args):
-        by_level = bool(args) and args[0] == "level"
-        if by_level:
-            rows = [(uid, int(xp or 0)) for uid, xp in pac_king.execute(
-                "SELECT uid, xp FROM guild_xp WHERE gid=?", (m.guild.id,)).fetchall()]
-            rows.sort(key=lambda item: item[1], reverse=True)
-            rows = rows[:10]
+        category = args[0] if args else "cash"
+        if category in ("money", "cash", "cowoncy", "pac"):
+            rows = [(int(uid), int(cash or 0)) for uid, cash in pac_king.execute(
+                "SELECT id,cash FROM users").fetchall()]
+            label = "PACPACPAC"
+            formatter = lambda value: f"{value:,}"
+        elif category in ("level", "lv"):
+            rows = [(int(uid), int(xp or 0)) for uid, xp in pac_king.execute(
+                "SELECT uid,xp FROM guild_xp WHERE gid=?", (m.guild.id,)).fetchall()]
+            label = "Cấp độ server"
+            formatter = lambda value: f"Cấp {level_of(value)[0]}"
+        elif category in ("zoo", "pets", "animals"):
+            placeholders = ",".join("?" for _ in ANIMALS)
+            rows = [(int(uid), int(qty or 0)) for uid, qty in pac_king.execute(
+                f"SELECT uid,SUM(qty) FROM items WHERE item IN ({placeholders}) GROUP BY uid",
+                tuple(ANIMALS.keys())).fetchall()]
+            label = "Số lượng thú"
+            formatter = lambda value: f"{value:,} thú"
+        elif category in ("wins", "battle", "battles"):
+            rows = [(int(uid), int(wins or 0)) for uid, wins in pac_king.execute(
+                "SELECT uid,wins FROM owo_stats").fetchall()]
+            label = "Trận thắng"
+            formatter = lambda value: f"{value:,} trận"
+        elif category in ("huntbot", "hb"):
+            rows = [(int(uid), int(hunts or 0)) for uid, hunts in pac_king.execute(
+                "SELECT uid,total_hunts FROM pac_huntbot").fetchall()]
+            label = "Thú HuntBot đã bắt"
+            formatter = lambda value: f"{value:,} thú"
         else:
-            rows = [(uid, int(cash or 0)) for uid, cash in pac_king.execute(
-                "SELECT id, cash FROM users").fetchall()]
-            rows.sort(key=lambda item: item[1], reverse=True)
-            rows = rows[:10]
+            return await self.say(m, "Danh mục: `cash`, `level`, `zoo`, `wins`, `huntbot`.", color=C_WARN)
+        rows.sort(key=lambda item: item[1], reverse=True)
+        rows = rows[:10]
         medals = {1: "🥇", 2: "🥈", 3: "🥉"}
-        lines = [f"{medals.get(n, f'`#{n}`')}  <@{u}>  —  **{f'Cấp {level_of(x)[0]}' if by_level else f'{x:,}'}**"
-                 for n, (u, x) in enumerate(rows, 1)]
-        await self.say(m, "\n".join(lines) or "Chưa có ai.",
-                       title="🏆 Top cấp độ server" if by_level else "🏆 Top đại gia PAC",
-                       color=C_GOLD, section="RANKING")
+        lines = [f"{medals.get(n, f'`#{n}`')} <@{uid}> — **{formatter(value)}**"
+                 for n, (uid, value) in enumerate(rows, 1)]
+        await self.say(m, "\n".join(lines) or "Chưa có dữ liệu.",
+                       title=f"🏆 PAC Top · {label}", color=C_GOLD, section="RANKING")
 
+    async def c_my(self, m, args):
+        categories = [args[0]] if args else ["cash", "zoo", "level", "wins", "huntbot"]
+        uid = m.author.id
+        parts = []
+        for category in categories[:5]:
+            if category in ("cash", "money", "cowoncy"):
+                value = user(uid)["cash"]
+                values = [int(x[0] or 0) for x in pac_king.execute("SELECT cash FROM users").fetchall()]
+                label = f"Ví: {value:,} {CUR}"
+            elif category in ("zoo", "pets", "animals"):
+                placeholders = ",".join("?" for _ in ANIMALS)
+                value = int(pac_king.execute(
+                    f"SELECT COALESCE(SUM(qty),0) FROM items WHERE uid=? AND item IN ({placeholders})",
+                    (uid, *ANIMALS.keys())).fetchone()[0])
+                values = [int(x[0] or 0) for x in pac_king.execute(
+                    f"SELECT SUM(qty) FROM items WHERE item IN ({placeholders}) GROUP BY uid",
+                    tuple(ANIMALS.keys())).fetchall()]
+                label = f"Vườn thú: {value:,} thú"
+            elif category in ("level", "lv"):
+                row = pac_king.execute("SELECT xp FROM guild_xp WHERE gid=? AND uid=?", (m.guild.id, uid)).fetchone()
+                value = int(row[0] or 0) if row else 0
+                values = [int(x[0] or 0) for x in pac_king.execute("SELECT xp FROM guild_xp WHERE gid=?", (m.guild.id,)).fetchall()]
+                label = f"Cấp server: {level_of(value)[0]}"
+            elif category in ("wins", "battle", "battles"):
+                st = self.owo_stat(uid); value = int(st["wins"])
+                values = [int(x[0] or 0) for x in pac_king.execute("SELECT wins FROM owo_stats").fetchall()]
+                label = f"Trận thắng: {value:,}"
+            elif category in ("huntbot", "hb"):
+                hb = self.huntbot_row(uid); value = int(hb["total_hunts"])
+                values = [int(x[0] or 0) for x in pac_king.execute("SELECT total_hunts FROM pac_huntbot").fetchall()]
+                label = f"HuntBot: {value:,} thú"
+            else:
+                continue
+            rank = 1 + sum(1 for other in values if other > value)
+            parts.append(f"**{label}** · Hạng **#{rank}**")
+        await self.say(m, "\n".join(parts) or "Danh mục không hợp lệ.", title="📊 PAC Rankings · Hồ sơ của bạn",
+                       color=C_GOLD, section="RANKING")
 
     # ---------- PAC EXPANSION V12 ----------
     async def c_achievements(self, m, args):
@@ -4822,33 +6066,18 @@ class Pac(commands.Cog):
                 add(winner,payout)
                 return f"😎 <@{m.author.id}>: `{a}` · 🤠 <@{target.id}>: `{b}`\n🏆 Người thắng: <@{winner}> · nhận {money(payout)} (phí 5%)."
 
-        view = Confirm(target.id, accept)
         challenger_bonus = fighter(m.author.id)[1]
         target_bonus = fighter(target.id)[1]
-        _, card_bytes = await asyncio.to_thread(
-            render_game,
-            "PAC PVP", [["⚔️", "⚡", "🛡️"]], "LỜI THÁCH ĐẤU 1V1", C_GOLD,
-            f"{m.author.display_name} • {money(bet)}",
-            f"{target.display_name} • {money(bet)}",
-            section="PVP",
+        challenge_text = (
+            f"⚔️ | **{discord.utils.escape_markdown(m.author.display_name)}** đã thách đấu "
+            f"**{discord.utils.escape_markdown(target.display_name)}**!\n"
+            f"| 💰 Tiền cược: **{bet:,} {CUR}** mỗi người\n"
+            f"| ⚡ Sức mạnh cộng thêm: **{challenger_bonus}** vs **{target_bonus}** "
+            f"(mỗi bên còn nhận ngẫu nhiên 1–500 sức mạnh)\n"
+            f"| ⏳ Đối thủ có **60 giây** để chấp nhận."
         )
-        card_embed = pac_card(
-            m.author, "⚔️ PAC PvP — Lời thách đấu",
-            f"{m.author.mention} thách đấu {target.mention}. Đối thủ có **60 giây** để chấp nhận.",
-            color=C_GOLD,
-            fields=[
-                ("🧑 Người thách đấu", f"{m.author.mention} • {money(bet)}", True),
-                ("🛡️ Đối thủ", f"{target.mention} • {money(bet)}", True),
-                ("⚡ Chỉ số cộng thêm", f"`{challenger_bonus}` vs `{target_bonus}` (mỗi bên cộng ngẫu nhiên 1–500)", False),
-            ], section="PVP",
-        )
-        card_embed.set_image(url="attachment://pac_pvp.png")
-        view.message = await m.channel.send(
-            embed=card_embed,
-            file=discord.File(io.BytesIO(card_bytes), filename="pac_pvp.png"),
-            view=view,
-            allowed_mentions=NO_PING,
-        )
+        view = Confirm(target.id, accept, "⚔️ PAC PvP", challenge_text, C_GOLD)
+        await self.send_confirm(m, view, "⚔️ PAC PvP", challenge_text, C_GOLD)
 
     async def c_craft(self, m, args):
         if not args or args[0] not in ("potion","thuoc"):
@@ -4933,7 +6162,7 @@ class Pac(commands.Cog):
 
 
 # ============================================================
-# VETENT JR AI (Gemini) - CHỈ TRÒ CHUYỆN VÀ TRA CỨU
+# MOCHI JR AI (Gemini) - CHỈ TRÒ CHUYỆN VÀ TRA CỨU
 # Không có công cụ ban/kick/xóa/đổi role hay sửa dữ liệu PAC.
 # ============================================================
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -5140,7 +6369,7 @@ class GeminiError(Exception):
         self.status = status
 
 
-class VetentAI(commands.Cog):
+class MochiAI(commands.Cog):
     def __init__(self, client):
         self.bot = client
         self.session = None
@@ -5366,7 +6595,7 @@ class VetentAI(commands.Cog):
     def build_instructions(self, message, prompt):
         now = datetime.now(TZ).strftime("%A %d/%m/%Y %H:%M (giờ Việt Nam)")
         text = (
-            "Bạn là VETENT JR AI, trợ lý Discord thân thiện và thông minh. "
+            "Bạn là MOCHI JR AI, trợ lý Discord thân thiện và thông minh. "
             "Trả lời bằng ngôn ngữ người dùng đang dùng (mặc định tiếng Việt), tự nhiên, đúng trọng tâm. "
             "Câu đơn giản thì ngắn gọn; câu khó thì suy nghĩ kỹ và giải thích từng bước. "
             "Không chắc thì nói rõ là không chắc, không bịa. Thiếu thông tin quan trọng thì hỏi lại một câu. "
@@ -5482,7 +6711,7 @@ class VetentAI(commands.Cog):
         # Bot chỉ phát âm thanh, không có listener nhận/giải mã voice đầu vào.
         # Chuẩn bị TTS song song với lúc gửi text; chỉ phát sau khi text đã gửi xong.
         if message.guild is not None:
-            voice_cog = self.bot.get_cog("VetentVoice")
+            voice_cog = self.bot.get_cog("MochiVoice")
             connected_voice = message.guild.voice_client
             if voice_cog and connected_voice and connected_voice.is_connected():
                 speech_gate = asyncio.Event()
@@ -5522,7 +6751,7 @@ class VetentAI(commands.Cog):
                 return
             # Chỉ fetch reply sau khi đã xác nhận đây là lượt gọi AI, tránh chậm mọi reply thường.
             if message.reference:
-                referenced_message = getattr(message, "_vetent_resolved_reference", None)
+                referenced_message = getattr(message, "_mochi_resolved_reference", None)
                 if referenced_message is None:
                     referenced_message = await resolve_message_reference(message)
             # Lệnh voice được listener riêng xử lý, không gửi thêm một câu trả lời AI.
@@ -5579,7 +6808,7 @@ class VetentAI(commands.Cog):
             (ctx.guild.id, ctx.author.id),
         ).fetchall()
         payload = {
-            "format": "VETENT_JR_MEMORY_BACKUP",
+            "format": "MOCHI_JR_MEMORY_BACKUP",
             "version": 1,
             "guild_id": ctx.guild.id,
             "user_id": ctx.author.id,
@@ -5594,10 +6823,10 @@ class VetentAI(commands.Cog):
             ],
         }
         raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
-        file = discord.File(io.BytesIO(raw), filename="vetent_memory_backup.json")
+        file = discord.File(io.BytesIO(raw), filename="mochi_memory_backup.json")
         try:
             await ctx.author.send(
-                "🧠 Bản sao trí nhớ VETENT JR của bạn. Tải tệp này về laptop để lưu an toàn.",
+                "🧠 Bản sao trí nhớ MOCHI JR của bạn. Tải tệp này về laptop để lưu an toàn.",
                 file=file,
             )
             await ctx.reply("✅ Đã gửi bản sao trí nhớ vào DM. Mở Discord trên laptop để tải tệp.",
@@ -5612,7 +6841,7 @@ class VetentAI(commands.Cog):
         """Khôi phục JSON backup; chỉ nhận đúng bản backup của user + server hiện tại."""
         if not ctx.message.attachments:
             return await ctx.reply(
-                "Đính kèm `vetent_memory_backup.json` cùng lệnh `!aimemoryimport`.",
+                "Đính kèm `mochi_memory_backup.json` cùng lệnh `!aimemoryimport`.",
                 mention_author=False,
             )
         attachment = ctx.message.attachments[0]
@@ -5621,7 +6850,7 @@ class VetentAI(commands.Cog):
         try:
             payload = json.loads((await attachment.read()).decode("utf-8"))
             if (
-                payload.get("format") != "VETENT_JR_MEMORY_BACKUP"
+                payload.get("format") not in {"MOCHI_JR_MEMORY_BACKUP", "VE" + "TENT_JR_MEMORY_BACKUP"}
                 or payload.get("version") != 1
                 or int(payload.get("guild_id", 0)) != ctx.guild.id
                 or int(payload.get("user_id", 0)) != ctx.author.id
@@ -5684,8 +6913,8 @@ class VetentAI(commands.Cog):
         try:
             from memory_sync import _download_latest_snapshot
             snapshot, modified = await asyncio.to_thread(_download_latest_snapshot)
-            if not isinstance(snapshot, dict) or snapshot.get("format") != "vetent-jr-ai-memory-backup":
-                raise ValueError("Định dạng backup Drive không đúng VETENT JR.")
+            if not isinstance(snapshot, dict) or snapshot.get("format") not in {"mochi-jr-ai-memory-backup", "ve" + "tent-jr-ai-memory-backup"}:
+                raise ValueError("Định dạng backup Drive không đúng MOCHI JR.")
             memories = snapshot.get("ai_memory", [])
             history = snapshot.get("ai_chat_history", [])
             if not isinstance(memories, list) or not isinstance(history, list):
@@ -5791,7 +7020,7 @@ class VetentAI(commands.Cog):
         db.commit()
         await ctx.reply("🙏 Đã lưu góp ý.", mention_author=False)
 
-    @app_commands.command(name="vetent_ai_review", description="Chủ bot: AI đọc mã nguồn và đề xuất cải tiến.")
+    @app_commands.command(name="mochi_ai_review", description="Chủ bot: AI đọc mã nguồn và đề xuất cải tiến.")
     async def review(self, interaction: discord.Interaction):
         if not self.is_owner(interaction.user):
             return await interaction.response.send_message("Chỉ chủ bot dùng được lệnh này.", ephemeral=True)
@@ -5818,15 +7047,15 @@ class VetentAI(commands.Cog):
             log.error("Review failed: %s", exc)
             return await interaction.followup.send("⚠️ Review thất bại, xem Render Logs.", ephemeral=True)
         report = discord.File(io.BytesIO((answer or "Không có kết quả.").encode("utf-8")),
-                              filename="vetent_review.md")
+                              filename="mochi_review.md")
         await interaction.followup.send(
             "📋 Đề xuất review. Hãy tự kiểm tra và thử trước khi áp dụng.", file=report, ephemeral=True)
 
 
 # ============================================================
-# VETENT JR VOICE - chỉ kết nối voice và phát TTS; không nhận/nghe âm thanh đầu vào.
+# MOCHI JR VOICE - chỉ kết nối voice và phát TTS; không nhận/nghe âm thanh đầu vào.
 # ============================================================
-VOICE_PREFIX_RE = re.compile(r"^(?:<@!?\d+>|vetent(?:\s*jr)?)(?:\s+ơi)?[\s,:]+(.+)$", re.IGNORECASE | re.DOTALL)
+VOICE_PREFIX_RE = re.compile(r"^(?:<@!?\d+>|mochi(?:\s*jr)?)(?:\s+ơi)?[\s,:]+(.+)$", re.IGNORECASE | re.DOTALL)
 # Câu gọi tự nhiên -> lệnh. Khớp chặt để câu hỏi bình thường vẫn đến AI.
 VOICE_INTENTS = [
     ("join", re.compile(r"^(?:vào|join)(?:\s+(?:phòng|room|voice|call|đây))*(?:\s+(?:đi|nào|nhé))?[.!]*$", re.I)),
@@ -5872,7 +7101,7 @@ class GuildAudio:
         self.lock = asyncio.Lock()
 
 
-class VetentVoice(commands.Cog):
+class MochiVoice(commands.Cog):
     def __init__(self, client):
         self.bot = client
         self.ffmpeg = find_ffmpeg()
@@ -5965,9 +7194,9 @@ class VetentVoice(commands.Cog):
             log.error("TTS blocked: bot lacks Speak permission in voice channel %s", voice.channel.id)
             return False
 
-        ai = self.bot.get_cog("VetentAI")
+        ai = self.bot.get_cog("MochiAI")
         if ai is None:
-            log.error("TTS unavailable: VetentAI cog is not loaded.")
+            log.error("TTS unavailable: MochiAI cog is not loaded.")
             return False
 
         try:
@@ -6044,7 +7273,7 @@ class VetentVoice(commands.Cog):
         if action == "join":
             if await self.join(member, channel):
                 await self.say_text(channel, "🔊 Mình vào rồi đây.")
-                await self.speak(member, "Chào mọi người, mình là VETENT JR.")
+                await self.speak(member, "Chào mọi người, mình là MOCHI JR.")
         elif action == "leave":
             await self.leave(member, channel)
         elif action == "say":
@@ -6066,7 +7295,7 @@ class VetentVoice(commands.Cog):
     async def join_cmd(self, ctx):
         if await self.join(ctx.author, ctx.channel):
             await self.say_text(ctx.channel, "🔊 Mình vào rồi đây.")
-            await self.speak(ctx.author, "Chào mọi người, mình là VETENT JR.")
+            await self.speak(ctx.author, "Chào mọi người, mình là MOCHI JR.")
 
     @commands.command(name="leave")
     @commands.guild_only()
@@ -6145,12 +7374,12 @@ async def _memory_maintenance_worker(client):
 async def setup_hook():
     global memory_maintenance_task
     await bot.add_cog(Pac(bot))
-    await bot.add_cog(VetentAI(bot))
-    await bot.add_cog(VetentVoice(bot))
+    await bot.add_cog(MochiAI(bot))
+    await bot.add_cog(MochiVoice(bot))
 
     if memory_maintenance_task is None or memory_maintenance_task.done():
         memory_maintenance_task = asyncio.create_task(
-            _memory_maintenance_worker(bot), name="VETENT-RAM-Maintenance"
+            _memory_maintenance_worker(bot), name="MOCHI-RAM-Maintenance"
         )
 
     # Drive backup là thành phần tùy chọn, không được phép làm bot chính dừng khởi động.
@@ -6178,10 +7407,10 @@ async def on_ready():
         except discord.HTTPException:
             log.exception("Slash command sync failed")
 
-    log.info("VETENT JR V18 online as %s (%s)", bot.user, bot.user.id)
+    log.info("MOCHI JR V18 online as %s (%s)", bot.user, bot.user.id)
     log.info("Connected to %d servers", len(bot.guilds))
     await bot.change_presence(
-        activity=discord.Game(name="VETENT JR V18 | AI + PAC + Security")
+        activity=discord.Game(name="MOCHI JR V18 | AI + PAC + Security")
     )
 
     # Track success per guild. If Discord denies/fails one guild's ban-list

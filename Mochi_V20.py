@@ -40,7 +40,7 @@ except ImportError as _memory_sync_import_error:
     MEMORY_SYNC_IMPORT_ERROR = _memory_sync_import_error
 
 # ============================================================
-# MOCHI JR V18.2 OWO-STYLE PAC GAMES - PAC SYSTEM + NO WEB + AUTO VOICE TTS + PATCH
+# MOCHI V18.4 OWO-STYLE PAC GAMES - PAC SYSTEM + NO WEB + AUTO VOICE TTS + PATCH
 # discord.py 2.x
 # ============================================================
 
@@ -50,17 +50,16 @@ _DATABASE_PATH_ENV = os.getenv("DATABASE_PATH", "").strip()
 if _DATABASE_PATH_ENV:
     DB_PATH = _DATABASE_PATH_ENV
 else:
-    DB_PATH = "mochi_jr.sqlite3"
-    # One-time compatibility migration from the previous default filename.
-    # Keep the legacy name assembled so the visible bot branding is fully renamed.
-    _legacy_default_db_path = "ve" + "tent_jr.sqlite3"
+    DB_PATH = "mochi.sqlite3"
+    # One-time migration from the previous default database filename.
+    _legacy_default_db_path = "mochi_jr.sqlite3"
     if not os.path.exists(DB_PATH) and os.path.isfile(_legacy_default_db_path):
         try:
             with sqlite3.connect(_legacy_default_db_path, timeout=10) as _legacy_db, \
                  sqlite3.connect(DB_PATH, timeout=10) as _new_db:
                 _legacy_db.backup(_new_db)
         except sqlite3.Error:
-            # Fall back to the old database rather than silently starting empty.
+            # Keep using the existing database if migration cannot be completed.
             DB_PATH = _legacy_default_db_path
 PAC_DB_PATH = (
     os.getenv("PAC_DB", "").strip()
@@ -125,9 +124,9 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s"
 )
-log = logging.getLogger("MOCHI-JR")
+log = logging.getLogger("MOCHI")
 if os.getenv("RENDER") and not os.path.isabs(DB_PATH):
-    log.warning("DATABASE_PATH is relative; SQLite data may be lost on Render redeploy/restart. Set DATABASE_PATH=/var/data/mochi_jr.sqlite3. PAC_DB defaults beside it.")
+    log.warning("DATABASE_PATH is relative; SQLite data may be lost on Render redeploy/restart. Set DATABASE_PATH=/var/data/mochi.sqlite3. PAC_DB defaults beside it.")
 
 # Preserve an older PAC wallet file when DATABASE_PATH is moved to a persistent disk.
 # An explicit PAC_DB always takes precedence and disables this automatic migration.
@@ -185,7 +184,7 @@ app = Flask(__name__)
 
 @app.route("/")
 def home():
-    return "MOCHI JR V18 - AI + PAC + Advanced Security is running."
+    return "MOCHI V18.4 - AI + PAC + Advanced Security is running."
 
 def run_web():
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", "8080")))
@@ -528,7 +527,7 @@ async def notify_owner(guild: discord.Guild, user: discord.abc.User, reason: str
     if outcome:
         punishment = outcome
     embed = discord.Embed(
-        title="MOCHI JR | SECURITY ALERT" if outcome else "MOCHI JR | SECURITY BAN",
+        title="MOCHI | SECURITY ALERT" if outcome else "MOCHI | SECURITY BAN",
         description=(
             f"**Đối tượng:** {user} (`{user.id}`)\n"
             f"**Kết quả:** {punishment}\n"
@@ -582,7 +581,7 @@ async def permanent_ban(
         try:
             await guild.ban(
                 user,
-                reason=f"[MOCHI JR V10 - PERMANENT] {reason}",
+                reason=f"[MOCHI V10 - PERMANENT] {reason}",
                 delete_message_seconds=0
             )
             recent_bans[lock_key] = time.time()
@@ -642,7 +641,7 @@ async def timeout_offender(guild: discord.Guild, user: discord.abc.User,
         current = member.timed_out_until
         # Không rút ngắn một timeout dài hơn đang có.
         if current is None or current < discord.utils.utcnow() + duration:
-            await member.timeout(duration, reason=f"[MOCHI JR] {reason}")
+            await member.timeout(duration, reason=f"[MOCHI] {reason}")
     except discord.NotFound:
         return False
     except (discord.Forbidden, discord.HTTPException):
@@ -806,7 +805,7 @@ async def activate_defend(guild: discord.Guild, reason: str = "Manual /deffend")
     ]
     for channel in text_channels:
         try:
-            await lock_channel(guild, channel, f"MOCHI JR DEFEND: {reason}")
+            await lock_channel(guild, channel, f"MOCHI DEFEND: {reason}")
             changed += 1
         except discord.Forbidden:
             failed += 1
@@ -824,7 +823,7 @@ async def on_guild_channel_create(channel):
     if (is_defend_active(channel.guild.id)
             and isinstance(channel, (discord.TextChannel, discord.ForumChannel))):
         try:
-            await lock_channel(channel.guild, channel, "MOCHI JR DEFEND: kênh chat mới")
+            await lock_channel(channel.guild, channel, "MOCHI DEFEND: kênh chat mới")
         except (discord.Forbidden, discord.HTTPException):
             log.warning("Could not lock new channel %s", channel.id)
 
@@ -836,7 +835,7 @@ async def on_member_join(member: discord.Member):
     if is_blacklisted(guild.id, member.id):
         try:
             await member.ban(
-                reason="[MOCHI JR V10] Blacklisted account attempted to rejoin",
+                reason="[MOCHI V10] Blacklisted account attempted to rejoin",
                 delete_message_seconds=0
             )
             log.warning("Re-banned blacklisted account %s in %s", member.id, guild.id)
@@ -872,7 +871,7 @@ async def on_member_join(member: discord.Member):
     welcome_channel = guild.get_channel(1582803167198973972)
     if welcome_role is not None:
         try:
-            await member.add_roles(welcome_role, reason="MOCHI JR: welcome role")
+            await member.add_roles(welcome_role, reason="MOCHI: welcome role")
         except (discord.Forbidden, discord.HTTPException):
             log.exception("Welcome role assignment failed in guild %s", guild.id)
     else:
@@ -897,7 +896,7 @@ async def on_member_unban(guild: discord.Guild, user: discord.User):
     try:
         await guild.ban(
             user,
-            reason="[MOCHI JR V10] Automatic re-ban: persistent blacklist",
+            reason="[MOCHI V10] Automatic re-ban: persistent blacklist",
             delete_message_seconds=0
         )
         log.warning("Automatically re-banned %s in %s", user.id, guild.id)
@@ -1061,7 +1060,7 @@ async def on_webhooks_update(channel):
         if member is None or not (channel.permissions_for(member).administrator or channel.permissions_for(member).manage_webhooks):
             webhook_id = getattr(getattr(entry, "target", None), "id", None)
             if webhook_id:
-                await remove_webhook(guild, webhook_id, f"MOCHI JR: {label} trái phép")
+                await remove_webhook(guild, webhook_id, f"MOCHI: {label} trái phép")
             record_security_event(guild, "ANTI-WEBHOOK", f"{actor} ({actor.id}) - {label}")
             await permanent_ban(guild, actor, f"ANTI-WEBHOOK: {label} trái phép")
         else:
@@ -1085,7 +1084,7 @@ async def on_guild_role_create(role):
         return
     if member is None or not (member.guild_permissions.manage_roles or member.guild_permissions.administrator):
         try:
-            await role.delete(reason="MOCHI JR: tạo role trái phép")
+            await role.delete(reason="MOCHI: tạo role trái phép")
         except (discord.Forbidden, discord.HTTPException):
             log.exception("Could not remove unauthorized role %s", role.id)
         record_security_event(guild, "ANTI-ROLE-ABUSE", f"{actor} ({actor.id}) - role {role.name}")
@@ -1106,7 +1105,7 @@ async def on_guild_role_create(role):
             try:
                 owner = guild.owner or await bot.fetch_user(guild.owner_id)
                 if owner:
-                    await owner.send(f"⚠️ **MOCHI JR – TẠO ROLE HÀNG LOẠT**\nServer: **{guild.name}**\nNgười thực hiện: {actor} (`{actor.id}`)\nSố role trong {ROLE_BURST_WINDOW:g}s: **{len(role_ids)}**. Hãy kiểm tra Audit Log.")
+                    await owner.send(f"⚠️ **MOCHI – TẠO ROLE HÀNG LOẠT**\nServer: **{guild.name}**\nNgười thực hiện: {actor} (`{actor.id}`)\nSố role trong {ROLE_BURST_WINDOW:g}s: **{len(role_ids)}**. Hãy kiểm tra Audit Log.")
             except discord.HTTPException:
                 log.exception("Could not notify owner about role burst")
         else:
@@ -1115,7 +1114,7 @@ async def on_guild_role_create(role):
                 target = guild.get_role(rid)
                 if target:
                     try:
-                        await target.delete(reason="MOCHI JR: phát hiện tạo hàng loạt role")
+                        await target.delete(reason="MOCHI: phát hiện tạo hàng loạt role")
                     except (discord.Forbidden, discord.HTTPException):
                         log.exception("Could not rollback role %s", rid)
             await permanent_ban(guild, actor, "ANTI-ROLE-RAID: tạo hàng loạt role bất thường")
@@ -1141,7 +1140,7 @@ async def on_guild_role_update(before, after):
         try:
             await after.edit(
                 permissions=discord.Permissions(perms.value & ~discord.Permissions(administrator=True).value),
-                reason=f"MOCHI JR: rollback unauthorized Administrator grant by {actor} ({actor.id})"
+                reason=f"MOCHI: rollback unauthorized Administrator grant by {actor} ({actor.id})"
             )
             record_security_event(guild, "ADMIN-GRANT-BLOCKED",
                                   f"{actor} ({actor.id}) cấp Administrator cho {after.name}; đã gỡ quyền")
@@ -1160,7 +1159,7 @@ async def on_guild_role_update(before, after):
         owner = guild.owner or await bot.fetch_user(guild.owner_id)
         if owner:
             await owner.send(
-                f"⚠️ **MOCHI JR – ĐÃ CHẶN CẤP ADMINISTRATOR**\n"
+                f"⚠️ **MOCHI – ĐÃ CHẶN CẤP ADMINISTRATOR**\n"
                 f"Server: **{guild.name}**\nNgười thực hiện: {actor} (`{actor.id}`)\n"
                 f"Role: **{after.name}** (`{after.id}`)\n"
                 f"{('Bot đã gỡ quyền Administrator vừa được thêm.' if can_revert else reason)}"
@@ -1218,7 +1217,7 @@ async def handle_external_app_output(message):
         except Exception:
             log.exception("Could not clean external app spam")
         if is_webhook:
-            await remove_webhook(guild, message.webhook_id, "MOCHI JR: webhook spam/raid")
+            await remove_webhook(guild, message.webhook_id, "MOCHI: webhook spam/raid")
             owner_row = db.execute("SELECT creator_id FROM webhook_owners WHERE guild_id=? AND webhook_id=?",
                                    (guild.id, message.webhook_id)).fetchone()
             actor = None
@@ -1514,7 +1513,7 @@ async def restore_defend(guild: discord.Guild, reason: str = "Manual /undeffend"
             await channel.set_permissions(
                 guild.default_role,
                 overwrite=overwrite,
-                reason=f"MOCHI JR UNDEFEND: {reason}"
+                reason=f"MOCHI UNDEFEND: {reason}"
             )
             restored += 1
             restored_channel_ids.append(channel_id)
@@ -1559,7 +1558,7 @@ async def restore_defend(guild: discord.Guild, reason: str = "Manual /undeffend"
             try:
                 await channel.set_permissions(
                     target, overwrite=None if (not existed and current.is_empty()) else current,
-                    reason=f"MOCHI JR UNDEFEND: {reason}")
+                    reason=f"MOCHI UNDEFEND: {reason}")
                 done_channels.add(channel_id)
             except (discord.Forbidden, discord.HTTPException):
                 bad_channels.add(channel_id)
@@ -1959,7 +1958,7 @@ NO_PING_ADMIN = discord.AllowedMentions.none()
 @commands.guild_only()
 async def help(ctx: commands.Context):
     embed = discord.Embed(
-        title="🛡️ MOCHI JR V18 - AUTONOMOUS SECURITY",
+        title="🛡️ MOCHI V18.4 - AUTONOMOUS SECURITY",
         description="Anti-Nuke | Anti-Spam | Anti-Bot/App Raid | Anti-Webhook | Admin Grant Monitor | Role Burst Detection | Persistent Blacklist",
         color=discord.Color.blue()
     )
@@ -1994,7 +1993,7 @@ async def botstatus_cmd(ctx: commands.Context):
     uptime = max(0, int(time.time() - BOT_STARTED_AT))
     hours, rem = divmod(uptime, 3600)
     minutes, seconds = divmod(rem, 60)
-    embed = discord.Embed(title="🤖 MOCHI JR — Trạng thái", color=discord.Color.green())
+    embed = discord.Embed(title="🤖 MOCHI — Trạng thái", color=discord.Color.green())
     embed.add_field(name="Trạng thái", value="🟢 Online", inline=True)
     embed.add_field(name="Ping", value=f"{round(bot.latency * 1000)} ms", inline=True)
     embed.add_field(name="Uptime", value=f"{hours}h {minutes}m {seconds}s", inline=True)
@@ -2005,7 +2004,7 @@ async def botstatus_cmd(ctx: commands.Context):
 @bot.command(name="botstats")
 async def botstats_cmd(ctx: commands.Context):
     members = sum(g.member_count or 0 for g in bot.guilds)
-    embed = discord.Embed(title="📊 MOCHI JR — Thống kê", color=discord.Color.blurple())
+    embed = discord.Embed(title="📊 MOCHI — Thống kê", color=discord.Color.blurple())
     embed.add_field(name="Server", value=f"{len(bot.guilds):,}", inline=True)
     embed.add_field(name="Thành viên (ước tính)", value=f"{members:,}", inline=True)
     embed.add_field(name="Lệnh slash", value=str(len(bot.tree.get_commands())), inline=True)
@@ -2451,7 +2450,7 @@ def pac_card(who=None, title=None, text=None, color=C_MAIN, fields=(), thumb=Non
         e.add_field(name=name, value=value, inline=inline)
     if thumb:
         e.set_thumbnail(url=thumb)
-    e.set_footer(text=f"MOCHI JR  •  PAC {section}")
+    e.set_footer(text=f"MOCHI  •  PAC {section}")
     return e
 
 
@@ -2701,7 +2700,7 @@ def owo_game_description(m, title, rows, verdict, left="", right="", note=None):
         mine = flat[0] if flat else "✊"
         bot_hand = flat[-1] if len(flat) >= 3 else "✋"
         details = [
-            f"✊ | **{name}**: {mine}  **VS**  {bot_hand} : MOCHI JR",
+            f"✊ | **{name}**: {mine}  **VS**  {bot_hand} : MOCHI",
             f"| **{result}**",
             f"| {left}  •  {right}",
         ]
@@ -2880,7 +2879,7 @@ def render_level_card(name, avatar_bytes, lv, cur, need, rank):
     while len(title) > 1 and d.textlength(title, font=_card_font(size, True)) > 690:
         title = title[:-1]
     text(338, 104, title, size, True)
-    text(338, 173, "A MOCHI JR User", 44)
+    text(338, 173, "A MOCHI User", 44)
     w = text(338, 260, "LVL", 40, True)
     level = str(lv)
     text(338 + w + 14, 260, level, fit(level, 68, True, 190 - w - 14), True)
@@ -3259,7 +3258,7 @@ class Blackjack(OwnerView):
         e.add_field(name=f"Dealer{dealer_score}", value=dealer_cards, inline=True)
         e.add_field(name=f"{self.cog.bot.get_user(self.owner_id).display_name if self.cog.bot.get_user(self.owner_id) else 'Bạn'} [{score(self.me)}]", value=self.cards(self.me), inline=True)
         e.add_field(name="Trạng thái", value=result or "🎲 Đang chơi — chọn **Rút** hoặc **Dằn**.", inline=False)
-        e.set_footer(text="MOCHI JR • PAC Blackjack")
+        e.set_footer(text="MOCHI • PAC Blackjack")
         return e
 
     def finish(self):
@@ -3754,7 +3753,7 @@ class Pac(commands.Cog):
     async def cog_load(self):
         timeout = aiohttp.ClientTimeout(total=8)
         self.http_session = aiohttp.ClientSession(
-            timeout=timeout, headers={"User-Agent": "MOCHI-JR-Bot/18.0 (Discord bot)"}
+            timeout=timeout, headers={"User-Agent": "MOCHI-Bot/18.0 (Discord bot)"}
         )
         # Drop views are not persistent across restarts. This worker refunds
         # any still-open drop as soon as its persisted expiry time is reached.
@@ -4533,7 +4532,7 @@ class Pac(commands.Cog):
             if self.http_session is None or self.http_session.closed:
                 self.http_session = aiohttp.ClientSession(
                     timeout=aiohttp.ClientTimeout(total=8),
-                    headers={"User-Agent": "MOCHI-JR-Bot/18.0 (Discord bot)"}
+                    headers={"User-Agent": "MOCHI-Bot/18.0 (Discord bot)"}
                 )
             async with self.http_session.get(url, params=params or None) as r:
                 if r.status == 404:
@@ -4800,7 +4799,7 @@ class Pac(commands.Cog):
 
     async def c_drake(self, m, args):
         await self.say(m, LINE, title="🧩 Drake meme", section="MEME", fields=[
-            ("❌ Không thích", "Làm việc nhà", True), ("✅ Yêu thích", "Chơi PAC cùng MOCHI JR", True)])
+            ("❌ Không thích", "Làm việc nhà", True), ("✅ Yêu thích", "Chơi PAC cùng MOCHI", True)])
     async def c_isthisa(self, m, args):
         await self.say(m, f"## {' '.join(args)[:1000] or 'Đây có phải là một tính năng mới?'}", title="🦋 Is This A...?", section="MEME")
     async def c_distractedbf(self, m, args):
@@ -6162,7 +6161,7 @@ class Pac(commands.Cog):
 
 
 # ============================================================
-# MOCHI JR AI (Gemini) - CHỈ TRÒ CHUYỆN VÀ TRA CỨU
+# MOCHI AI (Gemini) - CHỈ TRÒ CHUYỆN VÀ TRA CỨU
 # Không có công cụ ban/kick/xóa/đổi role hay sửa dữ liệu PAC.
 # ============================================================
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -6595,7 +6594,7 @@ class MochiAI(commands.Cog):
     def build_instructions(self, message, prompt):
         now = datetime.now(TZ).strftime("%A %d/%m/%Y %H:%M (giờ Việt Nam)")
         text = (
-            "Bạn là MOCHI JR AI, trợ lý Discord thân thiện, thông minh và có phong cách giao tiếp nữ tính trưởng thành. "
+            "Bạn là MOCHI AI, trợ lý Discord thân thiện, thông minh và có phong cách giao tiếp nữ tính trưởng thành. "
             "Giọng điệu mềm mại, tự nhiên, tinh tế, ấm áp và tự tin; vui tươi vừa phải, đôi lúc dí dỏm nhẹ đúng lúc. "
             "Tạo cảm giác như một cô gái thân thiện đang trò chuyện bình thường, nhưng không cố diễn vai hoặc nhấn mạnh giới tính. "
             "Tránh tuyệt đối cách nói cringe, sến súa, nhí nhảnh quá đà, trẻ con hoặc cố tỏ ra tinh nghịch. "
@@ -6815,7 +6814,7 @@ class MochiAI(commands.Cog):
             (ctx.guild.id, ctx.author.id),
         ).fetchall()
         payload = {
-            "format": "MOCHI_JR_MEMORY_BACKUP",
+            "format": "MOCHI_MEMORY_BACKUP",
             "version": 1,
             "guild_id": ctx.guild.id,
             "user_id": ctx.author.id,
@@ -6833,7 +6832,7 @@ class MochiAI(commands.Cog):
         file = discord.File(io.BytesIO(raw), filename="mochi_memory_backup.json")
         try:
             await ctx.author.send(
-                "🧠 Bản sao trí nhớ MOCHI JR của bạn. Tải tệp này về laptop để lưu an toàn.",
+                "🧠 Bản sao trí nhớ MOCHI của bạn. Tải tệp này về laptop để lưu an toàn.",
                 file=file,
             )
             await ctx.reply("✅ Đã gửi bản sao trí nhớ vào DM. Mở Discord trên laptop để tải tệp.",
@@ -6857,7 +6856,7 @@ class MochiAI(commands.Cog):
         try:
             payload = json.loads((await attachment.read()).decode("utf-8"))
             if (
-                payload.get("format") not in {"MOCHI_JR_MEMORY_BACKUP", "VE" + "TENT_JR_MEMORY_BACKUP"}
+                payload.get("format") != "MOCHI_MEMORY_BACKUP"
                 or payload.get("version") != 1
                 or int(payload.get("guild_id", 0)) != ctx.guild.id
                 or int(payload.get("user_id", 0)) != ctx.author.id
@@ -6912,7 +6911,7 @@ class MochiAI(commands.Cog):
         if confirm != "CONFIRM":
             return await ctx.reply(
                 "Lệnh này chỉ khôi phục **AI memory và lịch sử chat**; không bao gồm PAC, blacklist hoặc lockdown. "
-                "Bản backup Drive hiện là JSON chưa mã hóa.\n"
+                "Bản backup Drive được mã hóa AES-256-GCM trước khi gửi lên Google Drive.\n"
                 "Kiểm tra quyền truy cập thư mục Drive trước khi chạy `!aicloudrestore CONFIRM`.",
                 mention_author=False,
             )
@@ -6920,8 +6919,10 @@ class MochiAI(commands.Cog):
         try:
             from memory_sync import _download_latest_snapshot
             snapshot, modified = await asyncio.to_thread(_download_latest_snapshot)
-            if not isinstance(snapshot, dict) or snapshot.get("format") not in {"mochi-jr-ai-memory-backup", "ve" + "tent-jr-ai-memory-backup"}:
-                raise ValueError("Định dạng backup Drive không đúng MOCHI JR.")
+            if (not isinstance(snapshot, dict)
+                    or snapshot.get("format") != "mochi-ai-memory-backup"
+                    or snapshot.get("version") != 2):
+                raise ValueError("Định dạng backup Drive không đúng MOCHI.")
             memories = snapshot.get("ai_memory", [])
             history = snapshot.get("ai_chat_history", [])
             if not isinstance(memories, list) or not isinstance(history, list):
@@ -7060,9 +7061,9 @@ class MochiAI(commands.Cog):
 
 
 # ============================================================
-# MOCHI JR VOICE - chỉ kết nối voice và phát TTS; không nhận/nghe âm thanh đầu vào.
+# MOCHI VOICE - chỉ kết nối voice và phát TTS; không nhận/nghe âm thanh đầu vào.
 # ============================================================
-VOICE_PREFIX_RE = re.compile(r"^(?:<@!?\d+>|mochi(?:\s*jr)?)(?:\s+ơi)?[\s,:]+(.+)$", re.IGNORECASE | re.DOTALL)
+VOICE_PREFIX_RE = re.compile(r"^(?:<@!?\d+>|mochi)(?:\s+ơi)?[\s,:]+(.+)$", re.IGNORECASE | re.DOTALL)
 # Câu gọi tự nhiên -> lệnh. Khớp chặt để câu hỏi bình thường vẫn đến AI.
 VOICE_INTENTS = [
     ("join", re.compile(r"^(?:vào|join)(?:\s+(?:phòng|room|voice|call|đây))*(?:\s+(?:đi|nào|nhé))?[.!]*$", re.I)),
@@ -7280,7 +7281,7 @@ class MochiVoice(commands.Cog):
         if action == "join":
             if await self.join(member, channel):
                 await self.say_text(channel, "🔊 Mình vào rồi đây.")
-                await self.speak(member, "Chào mọi người, mình là MOCHI JR.")
+                await self.speak(member, "Chào mọi người, mình là MOCHI.")
         elif action == "leave":
             await self.leave(member, channel)
         elif action == "say":
@@ -7302,7 +7303,7 @@ class MochiVoice(commands.Cog):
     async def join_cmd(self, ctx):
         if await self.join(ctx.author, ctx.channel):
             await self.say_text(ctx.channel, "🔊 Mình vào rồi đây.")
-            await self.speak(ctx.author, "Chào mọi người, mình là MOCHI JR.")
+            await self.speak(ctx.author, "Chào mọi người, mình là MOCHI.")
 
     @commands.command(name="leave")
     @commands.guild_only()
@@ -7414,10 +7415,10 @@ async def on_ready():
         except discord.HTTPException:
             log.exception("Slash command sync failed")
 
-    log.info("MOCHI JR V18 online as %s (%s)", bot.user, bot.user.id)
+    log.info("MOCHI V18.4 online as %s (%s)", bot.user, bot.user.id)
     log.info("Connected to %d servers", len(bot.guilds))
     await bot.change_presence(
-        activity=discord.Game(name="MOCHI JR V18 | AI + PAC + Security")
+        activity=discord.Game(name="MOCHI V18.4 | AI + PAC + Security")
     )
 
     # Track success per guild. If Discord denies/fails one guild's ban-list

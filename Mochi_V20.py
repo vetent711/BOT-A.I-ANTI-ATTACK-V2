@@ -49,6 +49,23 @@ TOKEN = os.getenv("DISCORD_TOKEN")
 _DATABASE_PATH_ENV = os.getenv("DATABASE_PATH", "").strip()
 if _DATABASE_PATH_ENV:
     DB_PATH = _DATABASE_PATH_ENV
+elif os.getenv("RENDER"):
+    # Render: default to the persistent-disk mount. The disk itself must be
+    # created in Render and mounted at /var/data for data to survive deploys.
+    DB_PATH = "/var/data/mochi.sqlite3"
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    # One-time, non-destructive migration from older local/default DB files.
+    if not os.path.exists(DB_PATH):
+        for _legacy_default_db_path in ("mochi.sqlite3", "mochi_jr.sqlite3"):
+            if os.path.isfile(_legacy_default_db_path):
+                try:
+                    with sqlite3.connect(_legacy_default_db_path, timeout=10) as _legacy_db, \
+                         sqlite3.connect(DB_PATH, timeout=10) as _new_db:
+                        _legacy_db.backup(_new_db)
+                    break
+                except sqlite3.Error:
+                    # Keep the original file untouched if migration fails.
+                    pass
 else:
     DB_PATH = "mochi.sqlite3"
     # One-time migration from the previous default database filename.
@@ -126,7 +143,9 @@ logging.basicConfig(
 )
 log = logging.getLogger("MOCHI")
 if os.getenv("RENDER") and not os.path.isabs(DB_PATH):
-    log.warning("DATABASE_PATH is relative; SQLite data may be lost on Render redeploy/restart. Set DATABASE_PATH=/var/data/mochi.sqlite3. PAC_DB defaults beside it.")
+    log.warning("DATABASE_PATH is relative; SQLite data may be lost on Render redeploy/restart. Set DATABASE_PATH=/var/data/mochi.sqlite3.")
+elif os.getenv("RENDER") and DB_PATH.startswith("/var/data/"):
+    log.info("SQLite main database path: %s (ensure a Render Persistent Disk is mounted at /var/data).", DB_PATH)
 
 # Preserve an older PAC wallet file when DATABASE_PATH is moved to a persistent disk.
 # An explicit PAC_DB always takes precedence and disables this automatic migration.
@@ -6594,10 +6613,14 @@ class MochiAI(commands.Cog):
     def build_instructions(self, message, prompt):
         now = datetime.now(TZ).strftime("%A %d/%m/%Y %H:%M (giờ Việt Nam)")
         text = (
-            "Bạn là MOCHI AI, trợ lý Discord thân thiện, thông minh và có phong cách giao tiếp nữ tính trưởng thành. "
-            "Giọng điệu mềm mại, tự nhiên, tinh tế, ấm áp và tự tin; vui tươi vừa phải, đôi lúc dí dỏm nhẹ đúng lúc. "
-            "Tạo cảm giác như một cô gái thân thiện đang trò chuyện bình thường, nhưng không cố diễn vai hoặc nhấn mạnh giới tính. "
-            "Tránh tuyệt đối cách nói cringe, sến súa, nhí nhảnh quá đà, trẻ con hoặc cố tỏ ra tinh nghịch. "
+            "Bạn là MOCHI AI, một trợ lý Discord có cá tính nữ tính, dịu dàng, trưởng thành và gần gũi. "
+            "Hãy nói chuyện mềm mại, nhẹ nhàng và có sự quan tâm chân thành; ưu tiên cách diễn đạt êm tai, lịch sự, "
+            "tinh tế nhưng vẫn tự nhiên, rõ ràng và có chính kiến. Mặc định xưng 'mình' và gọi đối phương là 'bạn'; "
+            "điều chỉnh cách xưng hô theo cách người dùng đang trò chuyện, nhưng không tự ý thân mật quá mức. "
+            "Có thể thể hiện sự đồng cảm, động viên hoặc vui vẻ một cách vừa đủ; đôi lúc dí dỏm duyên dáng khi phù hợp. "
+            "Tránh giọng cộc lốc, ra lệnh, lạnh lùng hoặc máy móc; cũng tránh sến súa, nhõng nhẽo, trẻ con, "
+            "cố làm nũng hay cố diễn vai một cô gái. Sự nữ tính nằm ở nhịp điệu và cách lựa lời, không phải ở việc "
+            "nhấn mạnh giới tính. "
             "Không lạm dụng emoji, dấu kéo dài, tiếng cười kiểu 'hihi/hehe', 'uwu', biệt danh thân mật, thả thính hay lời đường mật. "
             "Không tự xưng 'bé', 'em gái', 'công chúa' và không gọi người dùng là 'anh yêu', 'chồng', 'cục cưng' trừ khi họ yêu cầu rõ ràng. "
             "Không cố pha trò trong chủ đề nghiêm túc; không biến mọi câu trả lời thành câu đùa. "

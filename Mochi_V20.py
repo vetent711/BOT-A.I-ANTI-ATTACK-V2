@@ -6451,6 +6451,10 @@ class MochiAI(commands.Cog):
             len(GEMINI_API_KEYS), GEMINI_MODEL,
         )
 
+    @app_commands.command(name="doki", description="Gửi đoạn rap Doki.")
+    async def doki(self, interaction: discord.Interaction):
+        await interaction.response.send_message('Phong Lỳ, Phong Lý, ăn gì ngu thí, phun vào không khí bao lời stupid, coi thường dân trí\nGiang hồ, gang shit, gamble, mai thúy, nghe mà ghê thí, hay mày đang muốn đi gặp Công Trí?\nQuang Cường thâm thúy, am tường luân lý, trên này cao quá, I\'m so lonely, absolutely\nHay mì ly gói người ta cho gì trong ý nên mày copy Long Lý, nghe như con gì đang hí (Watou)\nKhi tao bully Phong Lý (Á đù)\nGái phải đẹp như Lynk Lee (Ò hó)\nBảo là anh xinh quá đi (Hết bài)\nWanna LGBT (Nhường Phong)\nPhong Lỳ gọi anh là bố (Quá bất hiếu)\nVà gọi em là mommy (Không được)\nMấy em fangirl ý kiến cái con— (Shh)\nCho mày fuck Dvd\nCương Quàng Tổ Bay\nLái drama cứu Chương Bằng Cổ Tay\nGạ năm lít là cái trò con nít, bởi vì tao chỉ thích thấy anh Hoàng vỗ tay\nVẩy một phát để cho tàn đỏ bay, lúc tao yap làm mấy thằng nhỏ cay\nKhi tao lấy ngực gái ra để làm sổ tay, em ấy hát là muốn anh hôn nàng ở đây\nĐi khắp Đình Thôn xong rồi qua Linh Lang (Fuck, fuck), tao phải đổi tên thành Khoai Lang Thang\n"Rap mid vãi ****" thì là "ykr" (Đúng rồi), nhưng mà đây mới là var-ti-căng\nTạo động lực cho mày nâng cấp profile (Có ý tốt mà?), fan mày lại hỏi, "Xuanpac là ai?"\nChúng nó biết thế **** nào được, khi hàng ngày lấy phân đắp vào tai')
+
     async def cog_load(self):
         self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60))
         # MOCHI là bot chủ động mở lời; UNDER chỉ phản hồi để tránh hai lịch tự khởi động chồng nhau.
@@ -7624,9 +7628,15 @@ async def on_ready():
     global slash_commands_synced
     if not slash_commands_synced:
         try:
-            synced = await bot.tree.sync()
+            target_guild = discord.Object(id=1582784019781918885)
+            bot.tree.copy_global_to(guild=target_guild)
+            guild_synced = await bot.tree.sync(guild=target_guild)
+            global_synced = await bot.tree.sync()
             slash_commands_synced = True
-            log.info("Synced %d slash commands", len(synced))
+            log.info(
+                "Synced %d guild slash commands and %d global slash commands",
+                len(guild_synced), len(global_synced),
+            )
         except discord.HTTPException:
             log.exception("Slash command sync failed")
 

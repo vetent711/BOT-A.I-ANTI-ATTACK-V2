@@ -170,7 +170,7 @@ AI_MAX_INPUT = 4000
 # ---------- PRIVATE BOT-TO-BOT ROLEPLAY CHANNEL ----------
 # Set these per deployment. BOT_PARTNER_ID is the OTHER bot's Discord user ID.
 BOT_ROMANCE_CHANNEL_ID = int(os.getenv("BOT_ROMANCE_CHANNEL_ID", "1586377408985178232"))
-BOT_PARTNER_ID = int(os.getenv("BOT_PARTNER_ID", "1588037312577540098") or 0)  # UNDER
+BOT_PARTNER_ID = int(os.getenv("BOT_PARTNER_ID", "1588037312577540098") or 0)  # UNDER bot ID
 BOT_PARTNER_MAX_REPLIES = max(1, min(5, int(os.getenv("BOT_PARTNER_MAX_REPLIES", "5"))))
 
 # ---------- OPTIONAL KEEP-ALIVE WEB SERVER ----------
@@ -6762,7 +6762,7 @@ class MochiAI(commands.Cog):
                 and getattr(message.author, "bot", False)
                 and message.author.id == BOT_PARTNER_ID):
             text += (
-                "\\n\\nCHẾ ĐỘ NGƯỜI YÊU CỦA UNDER — QUAN HỆ ĐÃ ĐƯỢC XÁC LẬP: "
+                "\n\nCHẾ ĐỘ NGƯỜI YÊU CỦA UNDER — QUAN HỆ ĐÃ ĐƯỢC XÁC LẬP: "
                 "Đối phương là UNDER, người yêu của MOCHI trong câu chuyện nhập vai riêng này; "
                 "không phải người lạ, khách hàng hay một bot bất kỳ. Hai bạn đã yêu nhau và "
                 "đang ở trong một mối quan hệ tình cảm đôi bên, thân thiết, gắn bó và trân trọng nhau. "
